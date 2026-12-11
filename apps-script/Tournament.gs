@@ -50,7 +50,7 @@ const TOURNAMENT = {
       "Check-in Opens At", "Check-in Closes At",
       "Auto-generate Official Bracket", "Official Bracket Generated At", "Bracket Generation Error",
       "Event", "Event Phase", "Event Qualifies", "Entry From", "Groups", "Advance Count",
-      "Visibility",
+      "Visibility", "Allowed Countries",
     ],
     PLAYERS: [
       "Seed", "Player", "GeoGuessr User ID", "Discord", "Discord User ID", "Country",
@@ -73,6 +73,9 @@ const TOURNAMENT = {
   // Visibility column: a Hidden tournament runs normally (Discord commands, broadcast app, sheet) but stays off the
   // website and public Discord channels, for a full practice run on production. Empty counts as Public.
   VISIBILITY: ["Public", "Hidden"],
+  // Allowed Countries column: empty = the Benelux default below (NK and Lowlands events); ALL = any country
+  // (international community tournaments such as ACNL); otherwise a comma-separated list of ISO country codes.
+  DEFAULT_COUNTRIES: ["NL", "BE", "LU"],
   // Bracket formats, chosen with the Type column.
   TYPES: ["Single Elimination", "Double Elimination", "Round Robin", "Lowlands Playoffs", "Practice"],
   // Allowed Event and Event Phase values; the phase IDs match content/nk-2027.json on the website.
@@ -1694,6 +1697,7 @@ function tournamentWebsiteSummary_(row, participantCount, matchCount, winner) {
     checkin_opens_at: tournamentDateIso_(row["Check-in Opens At"]),
     checkin_closes_at: tournamentDateIso_(row["Check-in Closes At"] || (row["Check-in Opens At"] && row["Start At"])),
     event: tournamentEventKey_(row.Event), event_phase: tournamentEventKey_(row["Event Phase"]),
+    allowed_countries: tournamentAllowedCountries_(row), registration_open: tournamentRegistrationOpen_(row),
     ...(tournamentHidden_(row) ? {hidden: true} : {}),
   };
 }
@@ -1937,6 +1941,37 @@ function tournamentRegistrationIdentity_(payload) {
   return {discordId, discordName};
 }
 
+function tournamentAllowedCountries_(tournament) {
+  const raw = String((tournament && tournament["Allowed Countries"]) || "").trim().toUpperCase();
+  if (!raw) return TOURNAMENT.DEFAULT_COUNTRIES.slice();
+  if (["ALL", "ANY", "*"].includes(raw)) return ["*"];
+  const codes = raw.split(/[\s,;|]+/).filter((code) => /^[A-Z]{2}$/.test(code));
+  return codes.length ? [...new Set(codes)] : TOURNAMENT.DEFAULT_COUNTRIES.slice();
+}
+
+function tournamentAssertCountryAllowed_(tournament, country) {
+  const allowed = tournamentAllowedCountries_(tournament);
+  if (allowed[0] === "*") {
+    if (!/^[A-Z]{2}$/.test(country)) throw Error("Country must be a two-letter country code, for example NL or DE.");
+    return;
+  }
+  if (!allowed.includes(country)) {
+    const text = allowed.length === 1 ? allowed[0] : allowed.slice(0, -1).join(", ") + " or " + allowed[allowed.length - 1];
+    throw Error("Country must be " + text + ".");
+  }
+}
+
+// Open for new sign-ups: the Registration Status switch applies to the active tournament only.
+function tournamentRegistrationOpen_(row) {
+  try {
+    if (String(row["Tournament ID"] || "") !== tournamentActiveId_()) return false;
+    if (["complete", "completed", "archived", "live", "in progress"].includes(String(row.Status || "").toLowerCase())) return false;
+    return String(tournamentConfig_()["Registration Status"] || "Closed").toLowerCase() === "open";
+  } catch (error) {
+    return false;
+  }
+}
+
 function tournamentPlayerPublic_(row, created) {
   return {
     created: Boolean(created), player: String(row.Player || ""), country: String(row.Country || ""),
@@ -1948,10 +1983,13 @@ function tournamentPlayerPublic_(row, created) {
 function tournamentRegister_(payload) {
   const config = tournamentConfig_(), tournament = tournamentActive_();
   if (String(config["Registration Status"] || "Closed").toLowerCase() !== "open") throw Error("Tournament registration is closed.");
+  // The website names the tournament it shows; refuse if that is not the active one, so nobody lands in the wrong event.
+  const requested = String(payload.tournament_id || "").trim();
+  if (requested && requested !== String(tournament["Tournament ID"] || "")) throw Error("Registration for this tournament is not open.");
   const identity = tournamentRegistrationIdentity_(payload), player = String(payload.player || "").trim();
   const country = String(payload.country || "").trim().toUpperCase(), geoId = tournamentGeoGuessrUserId_(payload.geoguessr_profile);
   if (player.length < 2 || player.length > 40) throw Error("Player name must contain 2 to 40 characters.");
-  if (!["NL", "BE", "LU"].includes(country)) throw Error("Country must be NL, BE or LU.");
+  tournamentAssertCountryAllowed_(tournament, country);
   const sheet = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(TOURNAMENT.SHEETS.PLAYERS), rows = tournamentRowsForActive_(sheet);
   const own = rows.find((row) => String(row["Discord User ID"] || "") === identity.discordId);
   const conflict = rows.find((row) => String(row["Discord User ID"] || "") !== identity.discordId && (
