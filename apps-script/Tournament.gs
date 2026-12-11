@@ -1356,7 +1356,10 @@ function tournamentPlacementsFor_(format, matches) {
 function tournamentInitSheet_(ss, name, headers) {
   const sheet = ss.getSheetByName(name) || ss.insertSheet(name);
   if (sheet.getMaxColumns() < headers.length) {
-    sheet.insertColumnsAfter(sheet.getMaxColumns(), headers.length - sheet.getMaxColumns());
+    const first = sheet.getMaxColumns() + 1, count = headers.length - sheet.getMaxColumns();
+    sheet.insertColumnsAfter(sheet.getMaxColumns(), count);
+    // New columns copy the dropdown and format of the column before them; start them clean.
+    sheet.getRange(1, first, sheet.getMaxRows(), count).clearDataValidations().clearFormat();
   }
   sheet.getRange(1, 1, 1, headers.length).setValues([headers]);
   return sheet;
@@ -1377,6 +1380,8 @@ function tournamentValidation_(ss) {
   const list = (values, help) => SpreadsheetApp.newDataValidation().requireValueInList(values, true).setAllowInvalid(false).setHelpText(help).build();
   const phases = [].concat(...Object.values(TOURNAMENT.EVENTS));
   column("Type").setDataValidation(list(TOURNAMENT.TYPES, "Bracket format of this tournament."));
+  // Free text (empty, ALL or a list of country codes): remove any dropdown it inherited from Visibility.
+  column("Allowed Countries").clearDataValidations();
   column("Visibility").setDataValidation(list(TOURNAMENT.VISIBILITY, "Hidden: not on the website, Discord announcements only in the admin channel. Empty = Public."));
   column("Event").setDataValidation(list(Object.keys(TOURNAMENT.EVENTS), "Leave empty for a tournament outside an event."));
   column("Event Phase").setDataValidation(list(phases.filter((phase, index) => phases.indexOf(phase) === index), "Phase ID from the event page on the website."));
