@@ -1089,7 +1089,7 @@ async def handle_prefix_command(message: discord.Message) -> None:
         elif command == "register":
             parts = [part.strip() for part in argument.split("|")]
             if len(parts) != 3 or not all(parts):
-                await message.reply("Usage: `!register <player name> | <GeoGuessr profile URL> | <NL|BE|LU>`", mention_author=False)
+                await message.reply("Usage: `!register <player name> | <GeoGuessr profile URL> | <country code, e.g. NL>`", mention_author=False)
                 return
             player = await asyncio.to_thread(
                 client.tournament.post, "register", player=parts[0], geoguessr_profile=parts[1], country=parts[2],
@@ -1557,7 +1557,7 @@ async def mymatch(interaction: discord.Interaction) -> None:
 
 
 @client.tree.command(name="register", description="Register for the GeoNederland Tournament")
-@app_commands.describe(player="Your tournament display name", geoguessr_profile="GeoGuessr profile URL or user ID", country="NL, BE or LU")
+@app_commands.describe(player="Your tournament display name", geoguessr_profile="GeoGuessr profile URL or user ID", country="Two-letter country code, e.g. NL (allowed countries depend on the tournament)")
 async def register(interaction: discord.Interaction, player: str, geoguessr_profile: str, country: str) -> None:
     await interaction.response.defer(ephemeral=True)
     try:
@@ -1751,7 +1751,7 @@ async def resolvematch(interaction: discord.Interaction, match_id: str, winner: 
 # Nederlandse slash-commandaliassen. De Engelse varianten blijven beschikbaar
 # voor internationale deelnemers en bestaande documentatie.
 @client.tree.command(name="inschrijven", description="Schrijf je in voor het GeoNederland-toernooi")
-@app_commands.describe(speler="Je spelersnaam", geoguessr_profiel="GeoGuessr-profiel-URL of gebruikers-ID", land="NL, BE of LU")
+@app_commands.describe(speler="Je spelersnaam", geoguessr_profiel="GeoGuessr-profiel-URL of gebruikers-ID", land="Landcode van twee letters, bijv. NL (welke landen mogen, hangt af van het toernooi)")
 async def inschrijven(interaction: discord.Interaction, speler: str, geoguessr_profiel: str, land: str) -> None:
     await register.callback(interaction, speler, geoguessr_profiel, land)
 

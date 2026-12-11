@@ -62,10 +62,19 @@ environment.
 ## Player registration
 
 Players register through Discord with `/register` or
-`!register <player name> | <GeoGuessr profile URL> | <NL|BE|LU>`. The bot sends
+`!register <player name> | <GeoGuessr profile URL> | <country code>`. The bot sends
 their Discord identity to the web app, which creates or updates their row in
 `Tournament Players`. Duplicate Discord accounts, GeoGuessr accounts and player
 names are rejected.
+
+Which countries may register is set per tournament in the `Allowed Countries`
+column of the `Tournaments` tab: leave it empty for the Benelux default (NL, BE,
+LU), enter `ALL` for an international tournament, or list country codes such as
+`NL, BE, DE`. The website sign-up page (`/inschrijven.html` on geonederland.gg)
+uses the same `register` action with Discord login; it also sends
+`tournament_id`, and the web app refuses it when that is not the active
+tournament. The public index reports `allowed_countries` and `registration_open`
+so the website only shows the form while registration is actually open.
 
 `/checkin` marks the player as present during the active tournament's configured
 `Check-in Opens At` / `Check-in Closes At` window. Blank fields keep the legacy
