@@ -54,7 +54,7 @@ const TOURNAMENT = {
     ],
     PLAYERS: [
       "Seed", "Player", "GeoGuessr User ID", "Discord", "Discord User ID", "Country",
-      "Status", "Checked In", "Registered At", "Checked In At", "Updated At", "Notes", "Tournament ID",
+      "Status", "Checked In", "Registered At", "Checked In At", "Updated At", "Notes", "Tournament ID", "Province",
     ],
     MATCHES: [
       "Match ID", "Round", "Bracket Order", "Player 1", "Player 2",
@@ -76,6 +76,9 @@ const TOURNAMENT = {
   // Allowed Countries column: empty = the Benelux default below (NK and Lowlands events); ALL = any country
   // (international community tournaments such as ACNL); otherwise a comma-separated list of ISO country codes.
   DEFAULT_COUNTRIES: ["NL", "BE", "LU"],
+  // Players from the Netherlands may represent a province instead of the country (optional, website sign-up).
+  PROVINCES: ["Drenthe", "Flevoland", "Fryslân", "Gelderland", "Groningen", "Limburg", "Noord-Brabant",
+    "Noord-Holland", "Overijssel", "Utrecht", "Zeeland", "Zuid-Holland"],
   // Bracket formats, chosen with the Type column.
   TYPES: ["Single Elimination", "Double Elimination", "Round Robin", "Lowlands Playoffs", "Practice"],
   // Allowed Event and Event Phase values; the phase IDs match content/nk-2027.json on the website.
@@ -1396,6 +1399,9 @@ function tournamentValidation_(ss) {
   );
   players.getRange("G2:G").setDataValidation(SpreadsheetApp.newDataValidation().requireValueInList(["Registered", "Checked In", "Withdrawn", "Disqualified"], true).build());
   players.getRange("H2:H").insertCheckboxes();
+  players.getRange(2, TOURNAMENT.HEADERS.PLAYERS.indexOf("Province") + 1, Math.max(1, players.getMaxRows() - 1), 1).setDataValidation(
+    SpreadsheetApp.newDataValidation().requireValueInList(TOURNAMENT.PROVINCES, true).setAllowInvalid(false)
+      .setHelpText("Optional, only for country NL: the province this player represents. Empty = the Netherlands.").build());
   matches.getRange("J2:M").insertCheckboxes();
   matches.getRange("T2:T").setNumberFormat("yyyy-mm-dd hh:mm");
   // Series Score as plain text: otherwise Sheets turns "2-1" into a date (2 January) and the score is lost.
@@ -1712,6 +1718,7 @@ function tournamentWebsitePlayer_(row, avatars) {
   return {
     seed: Number(row.Seed || 0), player,
     country: String(row.Country || "").toUpperCase().replace(/[^A-Z]/g, "").slice(0, 3),
+    province: TOURNAMENT.PROVINCES.includes(String(row.Province || "")) ? String(row.Province) : "",
     status: ["Registered", "Checked In"].includes(String(row.Status)) ? String(row.Status) : "Registered",
     avatar_url: String((avatars || {})[player] || ""),
   };
@@ -1977,9 +1984,20 @@ function tournamentRegistrationOpen_(row) {
   }
 }
 
+/** undefined when no province was sent; "" for none; otherwise the official province name. */
+function tournamentProvince_(value, country) {
+  if (value === undefined || value === null) return undefined;
+  const text = String(value).trim();
+  if (!text) return "";
+  if (country !== "NL") throw Error("A province can only be chosen with country NL.");
+  const match = TOURNAMENT.PROVINCES.find((name) => name.toLowerCase() === text.toLowerCase() || (text.toLowerCase() === "friesland" && name === "Fryslân"));
+  if (!match) throw Error("Unknown province. Choose one of: " + TOURNAMENT.PROVINCES.join(", ") + ".");
+  return match;
+}
+
 function tournamentPlayerPublic_(row, created) {
   return {
-    created: Boolean(created), player: String(row.Player || ""), country: String(row.Country || ""),
+    created: Boolean(created), player: String(row.Player || ""), country: String(row.Country || ""), province: String(row.Province || ""),
     status: String(row.Status || ""), checked_in: tournamentBool_(row["Checked In"]),
     geoguessr_user_id: String(row["GeoGuessr User ID"] || ""),
   };
@@ -1995,6 +2013,7 @@ function tournamentRegister_(payload) {
   const country = String(payload.country || "").trim().toUpperCase(), geoId = tournamentGeoGuessrUserId_(payload.geoguessr_profile);
   if (player.length < 2 || player.length > 40) throw Error("Player name must contain 2 to 40 characters.");
   tournamentAssertCountryAllowed_(tournament, country);
+  const province = tournamentProvince_(payload.province, country);
   const sheet = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(TOURNAMENT.SHEETS.PLAYERS), rows = tournamentRowsForActive_(sheet);
   const own = rows.find((row) => String(row["Discord User ID"] || "") === identity.discordId);
   const conflict = rows.find((row) => String(row["Discord User ID"] || "") !== identity.discordId && (
@@ -2007,12 +2026,14 @@ function tournamentRegister_(payload) {
     const maximum = Math.min(64, Number(tournament["Maximum Players"] || config["Maximum Players"] || 32));
     if (rows.filter((row) => !["Withdrawn", "Disqualified"].includes(String(row.Status))).length >= maximum) throw Error("Tournament registration is full.");
   }
+  // The website always sends province ("" = represent the country); a Discord /register keeps the one already chosen.
+  const keptProvince = province !== undefined ? province : (country === "NL" && own && own.Province) || "";
   const now = new Date(), values = [own ? own.Seed : "", player, geoId, identity.discordName, identity.discordId, country,
-    "Registered", false, own && own["Registered At"] || now, "", now, own && own.Notes || "", tournamentActiveId_()];
+    "Registered", false, own && own["Registered At"] || now, "", now, own && own.Notes || "", tournamentActiveId_(), keptProvince];
   const rowNumber = own ? own.__row : tournamentNextRow_(sheet);
   sheet.getRange(rowNumber, 1, 1, TOURNAMENT.HEADERS.PLAYERS.length).setValues([values]);
   tournamentRefreshBracketSize_(tournament["Tournament ID"], "registered");
-  tournamentLog_(identity.discordId, own ? "registration_updated" : "registered", "", player + " · " + country);
+  tournamentLog_(identity.discordId, own ? "registration_updated" : "registered", "", player + " · " + country + (keptProvince ? " · " + keptProvince : ""));
   return tournamentPlayerPublic_(Object.assign({__row: rowNumber}, Object.fromEntries(TOURNAMENT.HEADERS.PLAYERS.map((header, index) => [header, values[index]]))), !own);
 }
 

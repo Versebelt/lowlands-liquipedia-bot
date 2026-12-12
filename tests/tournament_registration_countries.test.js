@@ -108,3 +108,19 @@ test("public index: registration_open follows the Registration Status switch", (
   const index = context.doGet({parameter: {secret: "x", action: "public_index"}});
   assert.equal(index.tournaments.find((t) => t.id === "acnl-2026").registration_open, false);
 });
+
+test("province: stored for NL, refused for other countries, kept by a later Discord /register", () => {
+  const {context, sheets, H} = load("ALL");
+  const column = H.HEADERS.PLAYERS.indexOf("Province");
+  const first = register(context, {province: "overijssel"});
+  assert.equal(first.ok, true);
+  assert.equal(first.data.province, "Overijssel");
+  assert.equal(sheets[H.SHEETS.PLAYERS].values[1][column], "Overijssel");
+  assert.equal(register(context, {province: "Friesland"}).data.province, "Fryslân");
+  assert.equal(register(context, {}).data.province, "Fryslân", "Discord /register sends no province and keeps it");
+  assert.equal(register(context, {province: ""}).data.province, "", "the website can clear it");
+  const foreign = register(context, {country: "DE", province: "Utrecht", discord_user_id: "456", player: "Ander", geoguessr_profile: "zzzzzz999999"});
+  assert.match(foreign.error, /province can only be chosen with country NL/);
+  const unknown = register(context, {province: "Texel", discord_user_id: "789", player: "Derde", geoguessr_profile: "yyyyyy888888"});
+  assert.match(unknown.error, /Unknown province/);
+});
