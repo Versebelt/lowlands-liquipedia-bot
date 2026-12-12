@@ -76,6 +76,11 @@ uses the same `register` action with Discord login; it also sends
 tournament. The public index reports `allowed_countries` and `registration_open`
 so the website only shows the form while registration is actually open.
 
+Players from the Netherlands can choose a province to represent on the website
+form. It is stored in the `Province` column of the Players tab (one of the twelve
+official names; empty = the Netherlands) and published as `province`. A later
+`/register` in Discord keeps the province already chosen.
+
 `/checkin` marks the player as present during the active tournament's configured
 `Check-in Opens At` / `Check-in Closes At` window. Blank fields keep the legacy
 always-open behaviour. Only checked-in players are eligible for
