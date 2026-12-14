@@ -219,7 +219,7 @@ def tournament_registration_dm_embed(player: dict[str, Any]) -> discord.Embed:
         color=0xF47806,
     )
     embed.add_field(name="Status", value=str(player.get("status") or "Registered"), inline=True)
-    embed.set_footer(text="Change your details with /register again · Withdraw with /unregister")
+    embed.set_footer(text="Withdraw: reply !unregister here, or use the sign-up page on geonederland.gg")
     return embed
 
 

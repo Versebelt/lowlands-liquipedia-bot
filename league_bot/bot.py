@@ -42,6 +42,7 @@ ORANGE = 0xE75325
 YELLOW = 0xEFAC1F
 CHARCOAL = 0x111111
 LINK_PREFIX = "LLBOT_LINK_V1:"
+DM_COMMANDS = {"unregister", "uitschrijven", "checkin", "inchecken"}
 COMMAND_PAGES = (
     ("Start & competitie", (
         ("Aan de slag", (
@@ -280,9 +281,14 @@ class LowlandsClient(discord.Client):
         await self.change_presence(activity=discord.Game(name="Lowlands League Season 2"))
 
     async def on_message(self, message: discord.Message) -> None:
-        if message.author.bot or message.guild is None or message.guild.id != self.guild_id:
+        if message.author.bot or not message.content.startswith("!"):
             return
-        if not message.content.startswith("!"):
+        if message.guild is None:
+            # In a DM only the player's own registration commands work (the confirmation DM points to !unregister).
+            if message.content[1:].strip().partition(" ")[0].casefold() in DM_COMMANDS:
+                await handle_prefix_command(message)
+            return
+        if message.guild.id != self.guild_id:
             return
         await handle_prefix_command(message)
 
