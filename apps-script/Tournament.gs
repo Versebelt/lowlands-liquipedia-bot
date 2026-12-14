@@ -1921,6 +1921,7 @@ function tournamentHandleAction_(payload) {
   if (action === "register") return tournamentRegister_(payload);
   if (action === "checkin") return tournamentCheckIn_(payload);
   if (action === "unregister") return tournamentUnregister_(payload);
+  if (action === "my_registration") return tournamentMyRegistration_(payload);
   if (action === "expected") return tournamentBroadcastExpected_(payload);
   const match = tournamentFindMatch_(payload.match_id);
   if (["ready", "party", "result"].includes(action)) tournamentRequireParticipant_(match, payload.discord_user_id, payload.discord_name, payload.discord_display_name);
@@ -2054,9 +2055,25 @@ function tournamentCheckIn_(payload) {
   return tournamentPlayerPublic_(row, false);
 }
 
+// The website names the tournament it shows; refuse anything that is not the active one.
+function tournamentAssertRequestedIsActive_(payload) {
+  const requested = String(payload.tournament_id || "").trim();
+  if (requested && requested !== tournamentActiveId_()) throw Error("Registration for this tournament is not open.");
+}
+
+// For the website: the logged-in player's own registration in the active tournament, matched on Discord ID only.
+function tournamentMyRegistration_(payload) {
+  tournamentAssertRequestedIsActive_(payload);
+  const identity = tournamentRegistrationIdentity_(payload);
+  const sheet = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(TOURNAMENT.SHEETS.PLAYERS);
+  const row = tournamentRowsForActive_(sheet).find((candidate) => String(candidate["Discord User ID"] || "").trim() === identity.discordId);
+  return row ? tournamentPlayerPublic_(row, false) : null;
+}
+
 function tournamentUnregister_(payload) {
+  tournamentAssertRequestedIsActive_(payload);
   const identity = tournamentRegistrationIdentity_(payload), row = tournamentPlayerByDiscord_(identity.discordId, identity.discordName, payload.discord_display_name);
-  if (!row) throw Error("You are not registered.");
+  if (!row || String(row.Status) === "Withdrawn") throw Error("You are not registered.");
   const sheet = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(TOURNAMENT.SHEETS.PLAYERS), now = new Date();
   sheet.getRange(row.__row, 7, 1, 5).setValues([["Withdrawn", false, row["Registered At"] || now, "", now]]);
   row.Status = "Withdrawn"; row["Checked In"] = false;

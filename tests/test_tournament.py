@@ -162,3 +162,26 @@ class RegistrationDmTests(unittest.IsolatedAsyncioTestCase):
                 raise discord.Forbidden(MagicMock(status=403), "Cannot send messages to this user")
 
         self.assertFalse(await send_registration_dm(User(), {"player": "Tester", "country": "BE"}))
+
+
+class DmCommandTests(unittest.IsolatedAsyncioTestCase):
+    async def test_only_own_registration_commands_work_in_dms(self):
+        import os
+        from unittest.mock import AsyncMock
+        os.environ.setdefault("DISCORD_GUILD_ID", "1")
+        from league_bot import bot
+
+        calls = []
+        with patch.object(bot, "handle_prefix_command", AsyncMock(side_effect=lambda m: calls.append(m.content))):
+            for content in ("!unregister", "!uitschrijven", "!checkin", "!standings", "!reminders off", "hallo"):
+                message = Mock(content=content, guild=None)
+                message.author.bot = False
+                await bot.LowlandsClient.on_message(Mock(guild_id=1), message)
+        self.assertEqual(calls, ["!unregister", "!uitschrijven", "!checkin"])
+
+    def test_confirmation_dm_points_to_a_command_that_works_there(self):
+        from league_bot.tournament import tournament_registration_dm_embed
+
+        footer = tournament_registration_dm_embed({"player": "T", "country": "NL"}).footer.text
+        self.assertIn("!unregister", footer)
+        self.assertNotIn("/unregister", footer)

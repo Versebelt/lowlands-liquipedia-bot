@@ -124,3 +124,28 @@ test("province: stored for NL, refused for other countries, kept by a later Disc
   const unknown = register(context, {province: "Texel", discord_user_id: "789", player: "Derde", geoguessr_profile: "yyyyyy888888"});
   assert.match(unknown.error, /Unknown province/);
 });
+
+const post = (context, payload) => context.doPost({postData: {contents: JSON.stringify({secret: "x", discord_user_id: "123", discord_name: "speler", ...payload})}});
+
+test("website: own registration is found by Discord ID, withdraw and sign up again", () => {
+  const {context} = load("ALL");
+  assert.equal(post(context, {action: "my_registration", tournament_id: "acnl-2026"}).data, null);
+  assert.equal(register(context, {tournament_id: "acnl-2026"}).ok, true);
+  const mine = post(context, {action: "my_registration", tournament_id: "acnl-2026"});
+  assert.equal(mine.data.player, "Speler");
+  assert.equal(mine.data.status, "Registered");
+  // Someone else never sees this registration.
+  assert.equal(post(context, {action: "my_registration", tournament_id: "acnl-2026", discord_user_id: "999", discord_name: "ander"}).data, null);
+  const out = post(context, {action: "unregister", tournament_id: "acnl-2026"});
+  assert.equal(out.ok, true);
+  assert.equal(out.data.status, "Withdrawn");
+  assert.equal(post(context, {action: "unregister", tournament_id: "acnl-2026"}).ok, false);
+  assert.equal(register(context, {tournament_id: "acnl-2026"}).ok, true);
+  assert.equal(post(context, {action: "my_registration", tournament_id: "acnl-2026"}).data.status, "Registered");
+});
+
+test("website: withdrawing from a tournament that is not active is refused", () => {
+  const {context} = load("ALL");
+  register(context, {tournament_id: "acnl-2026"});
+  assert.equal(post(context, {action: "unregister", tournament_id: "nk27-oq1"}).ok, false);
+});
