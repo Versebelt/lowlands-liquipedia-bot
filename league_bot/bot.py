@@ -25,6 +25,7 @@ from .announcements import (
 )
 from .sheets import DEFAULT_SPREADSHEET_ID, PublicSheet, SheetError, display_number
 from .tournament import (
+    send_registration_dm,
     TournamentApi,
     TournamentError,
     tournament_bracket_embed,
@@ -1097,6 +1098,7 @@ async def handle_prefix_command(message: discord.Message) -> None:
                 discord_display_name=message.author.display_name,
             )
             await message.reply(embed=tournament_registration_embed(player, "register"), mention_author=False)
+            await send_registration_dm(message.author, player)
         elif command in {"checkin", "unregister"}:
             player = await asyncio.to_thread(
                 client.tournament.post, command, discord_user_id=str(message.author.id),
@@ -1566,7 +1568,14 @@ async def register(interaction: discord.Interaction, player: str, geoguessr_prof
             discord_user_id=str(interaction.user.id), discord_name=interaction.user.name,
             discord_display_name=getattr(interaction.user, "display_name", ""),
         )
-        await interaction.followup.send(embed=tournament_registration_embed(result, "register"), ephemeral=True)
+        sent = await send_registration_dm(interaction.user, result)
+        embed = tournament_registration_embed(result, "register")
+        embed.add_field(
+            name="Confirmation",
+            value="Also sent to your DMs." if sent else "Could not DM you. Allow DMs from server members to get one.",
+            inline=False,
+        )
+        await interaction.followup.send(embed=embed, ephemeral=True)
     except TournamentError as exc:
         await tournament_failure(interaction, exc)
 

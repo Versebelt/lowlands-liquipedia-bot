@@ -135,3 +135,30 @@ class TournamentTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class RegistrationDmTests(unittest.IsolatedAsyncioTestCase):
+    async def test_dm_is_sent_with_confirmation(self):
+        from league_bot.tournament import send_registration_dm
+
+        class User:
+            sent = None
+            async def send(self, embed):
+                self.sent = embed
+
+        user = User()
+        ok = await send_registration_dm(user, {"player": "Tester", "country": "NL", "province": "Overijssel", "status": "Registered", "created": True})
+        self.assertTrue(ok)
+        self.assertEqual(user.sent.title, "You are registered!")
+        self.assertIn("Overijssel", user.sent.description)
+
+    async def test_closed_dms_do_not_break_registration(self):
+        import discord
+        from unittest.mock import MagicMock
+        from league_bot.tournament import send_registration_dm
+
+        class User:
+            async def send(self, embed):
+                raise discord.Forbidden(MagicMock(status=403), "Cannot send messages to this user")
+
+        self.assertFalse(await send_registration_dm(User(), {"player": "Tester", "country": "BE"}))

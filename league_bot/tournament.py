@@ -209,6 +209,29 @@ def tournament_rules_embed(payload: dict[str, Any]) -> discord.Embed:
     )
 
 
+def tournament_registration_dm_embed(player: dict[str, Any]) -> discord.Embed:
+    """The confirmation a player keeps in their DMs after /register (the slash reply disappears)."""
+    where = str(player.get("province") or player.get("country") or "—")
+    embed = discord.Embed(
+        title="You are registered!" if player.get("created") else "Your registration is updated",
+        description=f"**{player.get('player', 'Unknown')}** · {where}\n\n"
+        "Check-in happens in the GeoNederland Discord shortly before the start. Keep an eye on the announcements.",
+        color=0xF47806,
+    )
+    embed.add_field(name="Status", value=str(player.get("status") or "Registered"), inline=True)
+    embed.set_footer(text="Change your details with /register again · Withdraw with /unregister")
+    return embed
+
+
+async def send_registration_dm(user: Any, player: dict[str, Any]) -> bool:
+    """Best effort: False when the player has DMs from server members turned off."""
+    try:
+        await user.send(embed=tournament_registration_dm_embed(player))
+        return True
+    except (discord.Forbidden, discord.HTTPException):
+        return False
+
+
 def tournament_registration_embed(player: dict[str, Any], action: str) -> discord.Embed:
     messages = {
         "register": "Registration saved",
