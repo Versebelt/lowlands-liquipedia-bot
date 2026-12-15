@@ -50,7 +50,7 @@ const TOURNAMENT = {
       "Check-in Opens At", "Check-in Closes At",
       "Auto-generate Official Bracket", "Official Bracket Generated At", "Bracket Generation Error",
       "Event", "Event Phase", "Event Qualifies", "Entry From", "Groups", "Advance Count",
-      "Visibility", "Allowed Countries", "Discord Role ID",
+      "Visibility", "Allowed Countries", "Discord Role ID", "Third-Place Match",
     ],
     PLAYERS: [
       "Seed", "Player", "GeoGuessr User ID", "Discord", "Discord User ID", "Country",
@@ -981,7 +981,17 @@ function tournamentIsThirdPlace_(match) {
 
 function addTournamentThirdPlaceMatch() {
   setupTournamentSystem();
-  const message = tournamentAddThirdPlace_(tournamentActive_(), "sheet");
+  const tournament = tournamentActive_();
+  const matches = tournamentRowsFor_(SpreadsheetApp.getActiveSpreadsheet().getSheetByName(TOURNAMENT.SHEETS.MATCHES), tournament["Tournament ID"]);
+  let message;
+  if (!matches.length) {
+    // No official bracket yet (it is made after check-in): remember the choice, the bracket gets it when generated.
+    if (tournamentBracketFormat_(tournament) !== "single-elimination") throw Error("A third-place match only fits a single-elimination bracket.");
+    tournamentUpdateRow_(tournament, {"Third-Place Match": true});
+    message = "No bracket yet: the third-place match is added automatically when the official bracket is generated.";
+  } else {
+    message = tournamentAddThirdPlace_(tournament, "sheet");
+  }
   SpreadsheetApp.getActiveSpreadsheet().toast(message, "GeoNederland Tournament", 6);
 }
 
@@ -1087,6 +1097,15 @@ function tournamentGenerateOfficialBracket_(tournament, options) {
   const generatedAt = new Date();
   tournamentUpdateRow_(tournament, {"Official Bracket Generated At": generatedAt, "Bracket Generation Error": ""});
   tournamentLog_(settings.actor || "automation", "generate_bracket", "", "Generated " + definition.bracketSize + "-player official bracket", id);
+  // "Third-Place Match" ticked in the Tournaments tab: add it now (needs exactly two semifinals).
+  if (tournamentBool_(tournament["Third-Place Match"]) && tournamentBracketFormat_(tournament) === "single-elimination"
+      && !tournamentIsLowlandsPlayoffs_(tournament) && definition.bracketSize >= 4) {
+    try {
+      tournamentAddThirdPlace_(tournament, settings.actor || "automation");
+    } catch (error) {
+      tournamentLog_(settings.actor || "automation", "third_place_failed", "", String(error && error.message || error), id);
+    }
+  }
   if (tournamentSpreadsheetId_(tournament["Public Spreadsheet ID"])) tournamentSyncPublicSpreadsheet_(tournament);
   return Object.assign({generatedAt}, definition);
 }
@@ -1385,6 +1404,7 @@ function tournamentValidation_(ss) {
   column("Type").setDataValidation(list(TOURNAMENT.TYPES, "Bracket format of this tournament."));
   // Free text (empty, ALL or a list of country codes): remove any dropdown it inherited from Visibility.
   column("Allowed Countries").clearDataValidations();
+  column("Third-Place Match").insertCheckboxes();
   column("Visibility").setDataValidation(list(TOURNAMENT.VISIBILITY, "Hidden: not on the website, Discord announcements only in the admin channel. Empty = Public."));
   column("Event").setDataValidation(list(Object.keys(TOURNAMENT.EVENTS), "Leave empty for a tournament outside an event."));
   column("Event Phase").setDataValidation(list(phases.filter((phase, index) => phases.indexOf(phase) === index), "Phase ID from the event page on the website."));
