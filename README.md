@@ -243,6 +243,13 @@ the results and "now on stream" and drops "starting soon" and the schedule updat
 configuration channel as the reminders. Anyone can list the completed matches with `/results`, `/uitslagen`,
 `!results` or `!uitslagen`.
 
+### Lowlands League off-season
+
+Between seasons the league commands (standings, stats, player links, reminders…) are hidden: they are not registered
+as slash commands, `/commands` leaves them out, and the `!` versions answer that the league returns in September.
+Tournament and admin commands keep working. To bring the league back, set `LOWLANDS_LEAGUE_ENABLED=true` in the
+bot's environment on Render; the next restart registers the commands again.
+
 ### Tournament role
 
 Every tournament gets its own Discord role, named after the tournament. The bot creates it with the first

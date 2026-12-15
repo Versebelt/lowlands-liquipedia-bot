@@ -62,7 +62,8 @@ class RoleSyncTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn(role, stays.roles)
         self.assertIn(role, newcomer.roles)
         self.assertNotIn(role, leaves.roles)
-        self.assertEqual((result.added, result.removed, result.not_in_server), (2, 0, 1))
+        self.assertEqual((result.have, result.added, result.removed, result.not_in_server), (2, 2, 0, 1))
+        self.assertIn("2 registered player(s) have the role", result.text())
 
     async def test_existing_role_is_reused_and_withdrawn_players_lose_it(self):
         role = FakeRole(555)

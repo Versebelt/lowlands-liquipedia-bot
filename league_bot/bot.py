@@ -44,6 +44,14 @@ YELLOW = 0xEFAC1F
 CHARCOAL = 0x111111
 LINK_PREFIX = "LLBOT_LINK_V1:"
 DM_COMMANDS = {"unregister", "uitschrijven", "checkin", "inchecken"}
+# The Lowlands League is off-season: its commands are hidden until LOWLANDS_LEAGUE_ENABLED=true is set on Render.
+LEAGUE_ENABLED = os.environ.get("LOWLANDS_LEAGUE_ENABLED", "").strip().lower() in {"1", "true", "yes", "on"}
+LEAGUE_COMMANDS = {
+    "standings", "player", "week", "stats", "compare", "cutoff", "mode", "form", "country", "randommatch", "matchup",
+    "linkplayer", "whoami", "movers", "battle", "nations", "recap", "achievements", "milestones", "predict",
+    "prediction", "setupreminders", "setreminderrole", "reminders", "testreminder",
+}
+LEAGUE_BREAK = "The Lowlands League is on break; these commands return when the new season starts in September."
 COMMAND_PAGES = (
     ("Start & competitie", (
         ("Aan de slag", (
@@ -107,9 +115,31 @@ COMMAND_PAGES = (
             ("/wedstrijdvrijgeven", "!wedstrijdvrijgeven", "Uitgelichte wedstrijd laten starten"),
             ("/wedstrijduitlichten", "!wedstrijduitlichten", "Broadcastwedstrijd instellen"),
             ("/uitslagbevestigen", "!uitslagbevestigen", "Uitslag bevestigen en winnaar doorplaatsen"),
+            ("!syncroles", "!syncroles", "Toernooirol nu gelijktrekken met de sheet"),
         )),
     )),
 )
+PRESENCE = "Lowlands League Season 2" if LEAGUE_ENABLED else "GeoNederland tournaments"
+
+
+def visible_command_pages(pages: tuple, league: bool) -> tuple:
+    """Off-season: leave the league commands out of /commands (empty sections and pages go too)."""
+    if league:
+        return pages
+    out = []
+    for title, sections in pages:
+        kept = []
+        for name, commands in sections:
+            commands = tuple(c for c in commands if c[0].lstrip("/").split()[0] not in LEAGUE_COMMANDS)
+            if commands:
+                kept.append((name, commands))
+        if kept:
+            out.append((title.replace(" & competitie", ""), tuple(kept)))
+    return tuple(out)
+
+
+COMMAND_PAGES_ALL = COMMAND_PAGES
+COMMAND_PAGES = visible_command_pages(COMMAND_PAGES_ALL, LEAGUE_ENABLED)
 ADMIN_COMMANDS = (
     ("/adminconfig", "!adminconfig", "Show the active reminder configuration"),
     ("/setupreminders #channel @role", "!setupreminders #channel @role", "Configure channel and role together"),
@@ -210,6 +240,9 @@ class LowlandsClient(discord.Client):
 
     async def setup_hook(self) -> None:
         guild = discord.Object(id=self.guild_id)
+        if not LEAGUE_ENABLED:
+            for name in LEAGUE_COMMANDS:
+                self.tree.remove_command(name)
         self.tree.copy_global_to(guild=guild)
         await self.tree.sync(guild=guild)
         self.loop.create_task(self.keep_render_awake())
@@ -290,14 +323,14 @@ class LowlandsClient(discord.Client):
 
     async def on_ready(self) -> None:
         logging.info("Connected as %s (%s)", self.user, self.user.id if self.user else "unknown")
-        await self.change_presence(activity=discord.Game(name="Lowlands League Season 2"))
+        await self.change_presence(activity=discord.Game(name=PRESENCE))
 
     async def on_disconnect(self) -> None:
         logging.warning("Discord gateway disconnected; waiting for automatic reconnect")
 
     async def on_resumed(self) -> None:
         logging.info("Discord gateway session resumed")
-        await self.change_presence(activity=discord.Game(name="Lowlands League Season 2"))
+        await self.change_presence(activity=discord.Game(name=PRESENCE))
 
     async def on_message(self, message: discord.Message) -> None:
         if message.author.bot or not message.content.startswith("!"):
@@ -937,6 +970,9 @@ async def handle_prefix_command(message: discord.Message) -> None:
         "uitslagen": "results",
         "toernooimeldingen": "tournamentannouncements",
     }.get(command, command)
+    if not LEAGUE_ENABLED and command in LEAGUE_COMMANDS:
+        await message.reply(LEAGUE_BREAK, mention_author=False)
+        return
 
     try:
         if command == "ping":
