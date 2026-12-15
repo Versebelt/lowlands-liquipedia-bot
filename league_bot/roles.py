@@ -25,6 +25,7 @@ class RoleSyncResult:
     tournament: str = ""
     role: discord.Role | None = None
     created: bool = False
+    have: int = 0
     added: int = 0
     removed: int = 0
     not_in_server: int = 0
@@ -37,7 +38,9 @@ class RoleSyncResult:
         lines = [f"**{self.tournament}** · role {self.role.mention if self.role else '—'}"]
         if self.created:
             lines.append("Role created.")
-        lines.append(f"Given to {self.added}, taken from {self.removed}; {self.not_in_server} registered player(s) not in the server.")
+        lines.append(f"{self.have} registered player(s) have the role · given to {self.added}, taken from {self.removed} just now.")
+        if self.not_in_server:
+            lines.append(f"{self.not_in_server} registered player(s) are not in the server.")
         lines += [f"⚠️ {error}" for error in self.errors[:5]]
         return "\n".join(lines)
 
@@ -88,6 +91,8 @@ async def sync_tournament_roles(guild: discord.Guild | None, api: Any) -> RoleSy
                     result.removed += 1
             except discord.HTTPException as exc:
                 result.errors.append(f"{member.display_name}: {exc.text or exc}")
+            if role in member.roles:
+                result.have += 1
     return result
 
 

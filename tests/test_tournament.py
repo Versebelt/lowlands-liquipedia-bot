@@ -185,3 +185,32 @@ class DmCommandTests(unittest.IsolatedAsyncioTestCase):
         footer = tournament_registration_dm_embed({"player": "T", "country": "NL"}).footer.text
         self.assertIn("!unregister", footer)
         self.assertNotIn("/unregister", footer)
+
+
+class LeagueOffSeasonTests(unittest.IsolatedAsyncioTestCase):
+    def test_overview_leaves_out_league_commands_off_season(self):
+        import os
+        os.environ.setdefault("DISCORD_GUILD_ID", "1")
+        from league_bot import bot
+
+        pages = bot.visible_command_pages(bot.COMMAND_PAGES_ALL, False)
+        shown = [c[0] for _, sections in pages for _, commands in sections for c in commands]
+        self.assertIn("/commands", shown)
+        self.assertTrue(any("/register" in c for c in shown))
+        self.assertTrue(any("/uitslagbevestigen" in c for c in shown))
+        self.assertFalse(any(c.lstrip("/").split()[0] in bot.LEAGUE_COMMANDS for c in shown))
+        self.assertEqual(pages[-1][0], "Beheer")  # the admin page stays last
+        self.assertEqual(bot.visible_command_pages(bot.COMMAND_PAGES_ALL, True), bot.COMMAND_PAGES_ALL)
+
+    async def test_league_command_gets_break_message(self):
+        import os
+        from unittest.mock import AsyncMock
+        os.environ.setdefault("DISCORD_GUILD_ID", "1")
+        from league_bot import bot
+
+        message = Mock(content="!standings")
+        message.reply = AsyncMock()
+        with patch.object(bot, "LEAGUE_ENABLED", False):
+            await bot.handle_prefix_command(message)
+        message.reply.assert_awaited_once()
+        self.assertIn("September", message.reply.await_args.args[0])
