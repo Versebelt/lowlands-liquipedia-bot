@@ -243,6 +243,16 @@ the results and "now on stream" and drops "starting soon" and the schedule updat
 configuration channel as the reminders. Anyone can list the completed matches with `/results`, `/uitslagen`,
 `!results` or `!uitslagen`.
 
+### Tournament role
+
+Every tournament gets its own Discord role, named after the tournament. The bot creates it with the first
+registration (or within five minutes) and stores its ID in the **Discord Role ID** column of the Tournaments tab.
+Registering via the website, `/register` or `!register` gives the role; withdrawing (website, `/unregister`, or
+`!unregister` in the bot's DMs) takes it away. Every five minutes the bot matches the role to the Tournament Players
+tab, so sign-ups that went in another way and existing players get it too. Admins can run that sync at once with
+`!syncroles`. Hidden practice runs get no role. The bot needs **Manage Roles**, and its own role must sit above the
+tournament roles (a role the bot creates starts there). To use an existing role instead, put its ID in the column.
+
 ### Hidden practice tournament
 
 Set `Visibility` to `Hidden` in the Tournaments tab (or answer `hidden` when you create a tournament) to run a full

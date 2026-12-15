@@ -15,6 +15,7 @@ function sheet(name, headers, rows) {
     getName: () => name,
     getLastRow: () => values.length,
     getLastColumn: () => headers.length,
+    getMaxColumns: () => headers.length,
     getMaxRows: () => values.length + 100,
     getRange: (row, col, numRows = 1, numCols = 1) => ({
       getValues: () => { ensure(row - 1 + numRows); return values.slice(row - 1, row - 1 + numRows).map((line) => line.slice(col - 1, col - 1 + numCols)); },
@@ -148,4 +149,19 @@ test("website: withdrawing from a tournament that is not active is refused", () 
   const {context} = load("ALL");
   register(context, {tournament_id: "acnl-2026"});
   assert.equal(post(context, {action: "unregister", tournament_id: "nk27-oq1"}).ok, false);
+});
+
+test("tournament role: stored once, returned with register/unregister, listed for the bot", () => {
+  const {context} = load("ALL");
+  assert.equal(register(context, {tournament_id: "acnl-2026", discord_user_id: "123456789"}).data.discord_role_id, "");
+  assert.equal(post(context, {action: "set_role", discord_role_id: "nope"}).ok, false);
+  assert.equal(post(context, {action: "set_role", discord_role_id: "555555555555", tournament_id: "acnl-2026"}).ok, true);
+  const sync = post(context, {action: "role_sync"}).data;
+  assert.equal(sync.name, "ACNL End-of-Year");
+  assert.equal(sync.discord_role_id, "555555555555");
+  assert.deepEqual(JSON.parse(JSON.stringify(sync.players)), [{discord_user_id: "123456789", status: "Registered"}]);
+  assert.equal(register(context, {tournament_id: "acnl-2026", discord_user_id: "123456789"}).data.discord_role_id, "555555555555");
+  const out = post(context, {action: "unregister", tournament_id: "acnl-2026", discord_user_id: "123456789"}).data;
+  assert.equal(out.status, "Withdrawn");
+  assert.equal(out.discord_role_id, "555555555555");
 });
