@@ -214,3 +214,28 @@ class LeagueOffSeasonTests(unittest.IsolatedAsyncioTestCase):
             await bot.handle_prefix_command(message)
         message.reply.assert_awaited_once()
         self.assertIn("September", message.reply.await_args.args[0])
+
+
+class BotStatusTests(unittest.TestCase):
+    def test_parse_status_with_and_without_type(self):
+        import os
+        os.environ.setdefault("DISCORD_GUILD_ID", "1")
+        from league_bot import bot
+
+        self.assertEqual(bot.parse_status("watching de Oliebollen Open"), ("watching", "de Oliebollen Open"))
+        self.assertEqual(bot.parse_status("kijkt naar de finale"), ("watching", "naar de finale"))
+        self.assertEqual(bot.parse_status("Oliebollen Open · 27 dec"), ("playing", "Oliebollen Open · 27 dec"))
+        self.assertEqual(bot.parse_status("watching"), ("playing", "watching"))
+
+    def test_status_survives_the_config_channel_topic(self):
+        import os
+        os.environ.setdefault("DISCORD_GUILD_ID", "1")
+        from league_bot import bot
+        from league_bot.admin_config import AdminConfig, decode_topic, encode_topic
+
+        config = AdminConfig(status_text="x" * 128, status_type="competing")
+        topic = encode_topic(config)
+        self.assertLessEqual(len(topic), 1024)  # Discord's channel topic limit
+        back = decode_topic(topic)
+        self.assertEqual((back.status_text, back.status_type), ("x" * 128, "competing"))
+        self.assertEqual(bot.status_activity(AdminConfig()).name, bot.PRESENCE)
