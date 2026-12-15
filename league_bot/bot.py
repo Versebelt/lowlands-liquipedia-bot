@@ -116,10 +116,34 @@ COMMAND_PAGES = (
             ("/wedstrijduitlichten", "!wedstrijduitlichten", "Broadcastwedstrijd instellen"),
             ("/uitslagbevestigen", "!uitslagbevestigen", "Uitslag bevestigen en winnaar doorplaatsen"),
             ("!syncroles", "!syncroles", "Toernooirol nu gelijktrekken met de sheet"),
+            ("!setstatus", "!setstatus", "Status van de bot aanpassen (bijv. !setstatus watching de Oliebollen Open)"),
         )),
     )),
 )
 PRESENCE = "Lowlands League Season 2" if LEAGUE_ENABLED else "GeoNederland tournaments"
+# !setstatus [playing|watching|listening|competing] <text>
+STATUS_TYPES = {
+    "playing": discord.ActivityType.playing, "speelt": discord.ActivityType.playing,
+    "watching": discord.ActivityType.watching, "kijkt": discord.ActivityType.watching,
+    "listening": discord.ActivityType.listening, "luistert": discord.ActivityType.listening,
+    "competing": discord.ActivityType.competing, "doetmee": discord.ActivityType.competing,
+}
+STATUS_LABELS = {"playing": "Playing", "watching": "Watching", "listening": "Listening to", "competing": "Competing in"}
+
+
+def status_activity(config: AdminConfig) -> discord.Activity:
+    kind = config.status_type if config.status_type in STATUS_LABELS else "playing"
+    return discord.Activity(type=STATUS_TYPES[kind], name=(config.status_text or PRESENCE)[:128])
+
+
+def parse_status(argument: str) -> tuple[str, str]:
+    """'watching de Oliebollen Open' -> ('watching', 'de Oliebollen Open'); no type word -> playing."""
+    first, _, rest = argument.strip().partition(" ")
+    kind = STATUS_TYPES.get(first.casefold())
+    if kind is not None and rest.strip():
+        name = next(key for key, value in STATUS_TYPES.items() if value == kind and key in STATUS_LABELS)
+        return name, rest.strip()[:128]
+    return "playing", argument.strip()[:128]
 
 
 def visible_command_pages(pages: tuple, league: bool) -> tuple:
@@ -323,14 +347,22 @@ class LowlandsClient(discord.Client):
 
     async def on_ready(self) -> None:
         logging.info("Connected as %s (%s)", self.user, self.user.id if self.user else "unknown")
-        await self.change_presence(activity=discord.Game(name=PRESENCE))
+        await self.apply_status()
+
+    async def apply_status(self) -> None:
+        guild = self.get_guild(self.guild_id)
+        try:
+            config = await read_admin_config(guild) if guild else AdminConfig()
+        except discord.HTTPException:
+            config = AdminConfig()
+        await self.change_presence(activity=status_activity(config))
 
     async def on_disconnect(self) -> None:
         logging.warning("Discord gateway disconnected; waiting for automatic reconnect")
 
     async def on_resumed(self) -> None:
         logging.info("Discord gateway session resumed")
-        await self.change_presence(activity=discord.Game(name=PRESENCE))
+        await self.apply_status()
 
     async def on_message(self, message: discord.Message) -> None:
         if message.author.bot or not message.content.startswith("!"):
@@ -1222,6 +1254,29 @@ async def handle_prefix_command(message: discord.Message) -> None:
             set_announcement_mode(config, choice)
             await write_admin_config(message.guild, config)
             await message.reply(announcement_mode_text(config), mention_author=False)
+        elif command == "setstatus":
+            if not is_admin(message.author):
+                await message.reply("This command is only available to server administrators.", mention_author=False)
+                return
+            config = await read_admin_config(message.guild)
+            if not argument:
+                current = f"{STATUS_LABELS.get(config.status_type, 'Playing')} **{config.status_text or PRESENCE}**"
+                await message.reply(
+                    f"Current status: {current}\nChange it: `!setstatus <text>` or `!setstatus watching <text>` "
+                    "(playing · watching · listening · competing). Back to the default: `!setstatus reset`.",
+                    mention_author=False,
+                )
+                return
+            if argument.strip().casefold() in {"reset", "default", "standaard"}:
+                config.status_text, config.status_type = "", "playing"
+            else:
+                config.status_type, config.status_text = parse_status(argument)
+            await write_admin_config(message.guild, config)
+            await client.apply_status()
+            await message.reply(
+                f"Status set: {STATUS_LABELS.get(config.status_type, 'Playing')} **{config.status_text or PRESENCE}**",
+                mention_author=False, allowed_mentions=discord.AllowedMentions.none(),
+            )
         elif command == "rules":
             payload = await asyncio.to_thread(client.tournament.bracket)
             await message.reply(embed=tournament_rules_embed(payload), mention_author=False)

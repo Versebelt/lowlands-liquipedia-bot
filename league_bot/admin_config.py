@@ -24,6 +24,9 @@ class AdminConfig:
     tournament_announcements: bool = True
     # "all", or "results": only results and "now on stream" (no "starting soon" or schedule updates).
     tournament_announcement_mode: str = "all"
+    # The bot's Discord status (!setstatus). Empty = the default for the season.
+    status_text: str = ""
+    status_type: str = "playing"
 
 
 def encode_topic(config: AdminConfig) -> str:
