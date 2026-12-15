@@ -24,6 +24,7 @@ from .announcements import (
     results_text,
 )
 from .sheets import DEFAULT_SPREADSHEET_ID, PublicSheet, SheetError, display_number
+from .roles import SYNC_SECONDS as ROLE_SYNC_SECONDS, apply_registration_role, sync_tournament_roles
 from .tournament import (
     send_registration_dm,
     TournamentApi,
@@ -200,6 +201,7 @@ class LowlandsClient(discord.Client):
         intents.guild_messages = True
         intents.members = True
         intents.message_content = True
+        intents.dm_messages = True  # !unregister and !checkin in the bot's DMs
         super().__init__(intents=intents)
         self.tree = app_commands.CommandTree(self)
         self.sheet = PublicSheet(os.environ.get("LOWLANDS_SPREADSHEET_ID", DEFAULT_SPREADSHEET_ID))
@@ -212,6 +214,23 @@ class LowlandsClient(discord.Client):
         await self.tree.sync(guild=guild)
         self.loop.create_task(self.keep_render_awake())
         self.loop.create_task(self.announce_tournament())
+        self.loop.create_task(self.keep_tournament_roles())
+
+    def update_role_soon(self, user_id: int, registration: dict) -> None:
+        """Give or take the tournament role in the background, so the reply to the player is not delayed."""
+        self.loop.create_task(apply_registration_role(self.get_guild(self.guild_id), self.tournament, user_id, registration))
+
+    async def keep_tournament_roles(self) -> None:
+        """Every few minutes: the tournament role matches the sheet (website sign-ups, edits in the sheet)."""
+        if not self.tournament.configured:
+            return
+        await self.wait_until_ready()
+        while not self.is_closed():
+            try:
+                await sync_tournament_roles(self.get_guild(self.guild_id), self.tournament)
+            except Exception:
+                logging.exception("Tournament role sync failed")
+            await asyncio.sleep(ROLE_SYNC_SECONDS)
 
     async def announce_tournament(self) -> None:
         """Every minute: post new tournament moments (now on stream, results, starting soon) once."""
@@ -1104,6 +1123,7 @@ async def handle_prefix_command(message: discord.Message) -> None:
                 discord_display_name=message.author.display_name,
             )
             await message.reply(embed=tournament_registration_embed(player, "register"), mention_author=False)
+            client.update_role_soon(message.author.id, player)
             await send_registration_dm(message.author, player)
         elif command in {"checkin", "unregister"}:
             player = await asyncio.to_thread(
@@ -1111,6 +1131,8 @@ async def handle_prefix_command(message: discord.Message) -> None:
                 discord_name=message.author.name, discord_display_name=message.author.display_name,
             )
             await message.reply(embed=tournament_registration_embed(player, command), mention_author=False)
+            if command == "unregister":
+                client.update_role_soon(message.author.id, player)
         elif command == "mymatch":
             match = await asyncio.to_thread(client.tournament.match_for_user, message.author.id, message.author.name, message.author.display_name)
             if not match:
@@ -1142,6 +1164,16 @@ async def handle_prefix_command(message: discord.Message) -> None:
             name = str((payload.get("config") or {}).get("Tournament Name") or "")
             await message.reply(results_text(payload.get("matches") or [], name), mention_author=False,
                                 allowed_mentions=discord.AllowedMentions.none())
+        elif command == "syncroles":
+            if not is_admin(message.author):
+                await message.reply("This command is only available to server administrators.", mention_author=False)
+                return
+            try:
+                result = await sync_tournament_roles(message.guild, client.tournament)
+            except discord.Forbidden:
+                await message.reply("I may not manage roles. Give the bot **Manage Roles** and put its role above the tournament role.", mention_author=False)
+                return
+            await message.reply(result.text(), mention_author=False, allowed_mentions=discord.AllowedMentions.none())
         elif command == "tournamentannouncements":
             if not is_admin(message.author):
                 await message.reply("This command is only available to server administrators.", mention_author=False)
@@ -1574,6 +1606,7 @@ async def register(interaction: discord.Interaction, player: str, geoguessr_prof
             discord_user_id=str(interaction.user.id), discord_name=interaction.user.name,
             discord_display_name=getattr(interaction.user, "display_name", ""),
         )
+        client.update_role_soon(interaction.user.id, result)
         sent = await send_registration_dm(interaction.user, result)
         embed = tournament_registration_embed(result, "register")
         embed.add_field(
@@ -1607,6 +1640,7 @@ async def unregister(interaction: discord.Interaction) -> None:
             client.tournament.post, "unregister", discord_user_id=str(interaction.user.id),
             discord_name=interaction.user.name, discord_display_name=getattr(interaction.user, "display_name", ""),
         )
+        client.update_role_soon(interaction.user.id, result)
         await interaction.followup.send(embed=tournament_registration_embed(result, "unregister"), ephemeral=True)
     except TournamentError as exc:
         await tournament_failure(interaction, exc)

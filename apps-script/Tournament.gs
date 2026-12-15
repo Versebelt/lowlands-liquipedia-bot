@@ -50,7 +50,7 @@ const TOURNAMENT = {
       "Check-in Opens At", "Check-in Closes At",
       "Auto-generate Official Bracket", "Official Bracket Generated At", "Bracket Generation Error",
       "Event", "Event Phase", "Event Qualifies", "Entry From", "Groups", "Advance Count",
-      "Visibility", "Allowed Countries",
+      "Visibility", "Allowed Countries", "Discord Role ID",
     ],
     PLAYERS: [
       "Seed", "Player", "GeoGuessr User ID", "Discord", "Discord User ID", "Country",
@@ -1922,6 +1922,8 @@ function tournamentHandleAction_(payload) {
   if (action === "checkin") return tournamentCheckIn_(payload);
   if (action === "unregister") return tournamentUnregister_(payload);
   if (action === "my_registration") return tournamentMyRegistration_(payload);
+  if (action === "role_sync") return tournamentRoleSync_();
+  if (action === "set_role") return tournamentSetRole_(payload);
   if (action === "expected") return tournamentBroadcastExpected_(payload);
   const match = tournamentFindMatch_(payload.match_id);
   if (["ready", "party", "result"].includes(action)) tournamentRequireParticipant_(match, payload.discord_user_id, payload.discord_name, payload.discord_display_name);
@@ -2035,7 +2037,7 @@ function tournamentRegister_(payload) {
   sheet.getRange(rowNumber, 1, 1, TOURNAMENT.HEADERS.PLAYERS.length).setValues([values]);
   tournamentRefreshBracketSize_(tournament["Tournament ID"], "registered");
   tournamentLog_(identity.discordId, own ? "registration_updated" : "registered", "", player + " · " + country + (keptProvince ? " · " + keptProvince : ""));
-  return tournamentPlayerPublic_(Object.assign({__row: rowNumber}, Object.fromEntries(TOURNAMENT.HEADERS.PLAYERS.map((header, index) => [header, values[index]]))), !own);
+  return tournamentWithRole_(tournamentPlayerPublic_(Object.assign({__row: rowNumber}, Object.fromEntries(TOURNAMENT.HEADERS.PLAYERS.map((header, index) => [header, values[index]]))), !own));
 }
 
 function tournamentCheckIn_(payload) {
@@ -2079,7 +2081,48 @@ function tournamentUnregister_(payload) {
   row.Status = "Withdrawn"; row["Checked In"] = false;
   tournamentRefreshBracketSize_(tournamentActiveId_(), "registered");
   tournamentLog_(identity.discordId, "withdrawn", "", row.Player);
-  return tournamentPlayerPublic_(row, false);
+  return tournamentWithRole_(tournamentPlayerPublic_(row, false));
+}
+
+// ---- Discord role per tournament -------------------------------------------------------------------------
+// The bot creates a role named after the active tournament, stores its ID in "Discord Role ID" and keeps it on
+// every registered (or checked-in) player. Hidden practice runs get no role.
+
+// Adds the active tournament's role ID to a register/unregister result, so the bot and website can act at once.
+function tournamentWithRole_(result) {
+  const tournament = tournamentActive_();
+  const role = tournamentIsHidden_(tournament) ? "" : String(tournament["Discord Role ID"] || "").trim();
+  return Object.assign({}, result, {discord_role_id: role});
+}
+
+function tournamentIsHidden_(tournament) {
+  return String(tournament.Visibility || "").trim().toLowerCase() === "hidden";
+}
+
+function tournamentRoleSync_() {
+  const tournament = tournamentActive_();
+  const sheet = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(TOURNAMENT.SHEETS.PLAYERS);
+  const players = tournamentRowsForActive_(sheet)
+    .map((row) => ({discord_user_id: String(row["Discord User ID"] || "").trim(), status: String(row.Status || "")}))
+    .filter((player) => /^\d{5,25}$/.test(player.discord_user_id));
+  return {
+    tournament_id: String(tournament["Tournament ID"] || ""),
+    name: String(tournament["Tournament Name"] || ""),
+    hidden: tournamentIsHidden_(tournament),
+    discord_role_id: String(tournament["Discord Role ID"] || "").trim(),
+    players: players,
+  };
+}
+
+function tournamentSetRole_(payload) {
+  const role = String(payload.discord_role_id || "").trim();
+  if (!/^\d{5,25}$/.test(role)) throw Error("Invalid Discord role ID.");
+  const tournament = tournamentActive_();
+  if (payload.tournament_id && String(payload.tournament_id) !== String(tournament["Tournament ID"])) throw Error("Tournament changed.");
+  // The column may not exist yet in an older sheet: add the missing headers first.
+  tournamentInitSheet_(SpreadsheetApp.getActiveSpreadsheet(), TOURNAMENT.SHEETS.TOURNAMENTS, TOURNAMENT.HEADERS.TOURNAMENTS);
+  tournamentUpdateRow_(tournament, {"Discord Role ID": role});
+  return {tournament_id: String(tournament["Tournament ID"]), discord_role_id: role};
 }
 
 function tournamentFindMatch_(matchId) {
