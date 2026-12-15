@@ -1741,6 +1741,8 @@ function tournamentWebsitePlayer_(row, avatars) {
     province: TOURNAMENT.PROVINCES.includes(String(row.Province || "")) ? String(row.Province) : "",
     status: ["Registered", "Checked In"].includes(String(row.Status)) ? String(row.Status) : "Registered",
     avatar_url: String((avatars || {})[player] || ""),
+    // Public GeoGuessr profile, so the website can link the player's name to it.
+    geoguessr_user_id: /^[a-zA-Z0-9_-]{6,80}$/.test(String(row["GeoGuessr User ID"] || "")) ? String(row["GeoGuessr User ID"]) : "",
   };
 }
 
