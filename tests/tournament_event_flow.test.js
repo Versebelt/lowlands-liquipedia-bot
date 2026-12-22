@@ -27,7 +27,7 @@ function sheet(name, headers, rows) {
 
 const NK = "nk-2027";
 const oq = (number, extra) => ({"Tournament ID": "nk27-oq" + number, "Tournament Name": "Open Qualifier " + number, Type: "Single Elimination",
-  Status: "Registration", "Maximum Players": 64, Event: NK, "Event Phase": "oq" + number, "Event Qualifies": 3, "Open Registration": true, ...extra});
+  Status: "Registration", "Maximum Players": 64, Event: NK, "Event Phase": "oq" + number, "Event Qualifies": 3, "Open Registration": true, "Results Approved": true, ...extra});
 const TOURNAMENTS = [
   {"Tournament ID": "oo", "Tournament Name": "Oliebollen Open", Status: "Registration", "Maximum Players": 64},
   oq(1), oq(2), oq(3, {"Maximum Players": 2}), oq(4, {"Open Registration": ""}),
@@ -152,6 +152,72 @@ test("after a qualifier: top 3 to the group stage, 4-8 to the LCQ, qualified pla
   assert.equal(env.rows("PLAYERS").length, before);
   assert.deepEqual(names(env.rows("PLAYERS", "nk27-lcq")), ["P4", "P5", "P6", "P7"]);
   assert.equal(env.rows("LOG").filter((row) => row.Action === "entry_unknown").length, 1);
+});
+
+// The same event, with other values for the first qualifier.
+const withFirst = (extra) => TOURNAMENTS.map((row) => row["Tournament ID"] === "nk27-oq1" ? {...row, ...extra} : row);
+const outOf = (...gone) => EIGHT.map((name) => person(name, "nk27-oq1", gone.includes(name) ? {Status: "Disqualified"} : {}));
+
+test("nobody moves on until the results are approved", () => {
+  const env = load({players: [...outOf(), person("P1", "nk27-oq2")], matches: bracket("nk27-oq1", "P3"), tournaments: withFirst({"Results Approved": ""})});
+  env.automation();
+  assert.equal(env.rows("PLAYERS", "nk27-groups").length, 0);
+  assert.equal(env.rows("PLAYERS", "nk27-lcq").length, 0);
+  assert.deepEqual(names(env.rows("PLAYERS", "nk27-oq2")), ["P1"], "still registered while the check is running");
+  const detail = env.context.doGet({parameter: {secret: "x", action: "public_index"}}).tournaments;
+  assert.equal(detail.find((t) => t.id === "nk27-oq1").results_approved, false);
+  assert.equal("results_approved" in detail.find((t) => t.id === "oo"), false);
+
+  // The menu shows who moves on, and only a yes approves.
+  const seen = [], ui = {Button: {OK: "ok", YES: "yes", NO: "no"}, ButtonSet: {}, answer: "no",
+    prompt: (title, text) => { seen.push(text); return {getSelectedButton: () => "ok", getResponseText: () => "nk27-oq1"}; },
+    alert: (title, text) => { seen.push(text); return ui.answer; }};
+  env.context.SpreadsheetApp.getUi = () => ui;
+  env.context.setupTournamentSystem = () => {};
+  env.context.approveTournamentResults();
+  assert.match(seen[1], /Direct place \(places 1-3\): P1, P2, P3/);
+  assert.match(seen[1], /To Last Chance Qualifier \(places 4-8\): P4, P8, P5, P7, P6/);
+  env.automation();
+  assert.equal(env.rows("PLAYERS", "nk27-groups").length, 0);
+  ui.answer = "yes";
+  env.context.approveTournamentResults();
+  env.automation();
+  assert.deepEqual(names(env.rows("PLAYERS", "nk27-groups")), ["P1", "P2", "P3"]);
+  assert.deepEqual(names(env.rows("PLAYERS", "nk27-lcq")), ["P4", "P5", "P6", "P7", "P8"]);
+  assert.equal(names(env.rows("PLAYERS", "nk27-oq2")).length, 0);
+  assert.equal(env.rows("LOG").filter((row) => row.Action === "results_approved").length, 1);
+});
+
+test("an unfinished qualifier cannot be approved", () => {
+  const env = load({players: outOf(), matches: bracket("nk27-oq1", ""), tournaments: withFirst({"Results Approved": ""})});
+  const seen = [];
+  env.context.SpreadsheetApp.getUi = () => ({Button: {}, ButtonSet: {}, alert: (title) => seen.push(title)});
+  env.context.setupTournamentSystem = () => {};
+  env.context.approveTournamentResults();
+  assert.deepEqual(seen, ["Nothing to approve"]);
+});
+
+test("a disqualified player loses the place and the rest moves up", () => {
+  const env = load({players: outOf("P2"), matches: bracket("nk27-oq1", "P3")});
+  env.automation();
+  assert.deepEqual(names(env.rows("PLAYERS", "nk27-groups")), ["P1", "P3", "P4"]);
+  assert.deepEqual(names(env.rows("PLAYERS", "nk27-lcq")), ["P5", "P6", "P7", "P8"]);
+  assert.equal(env.rows("PLAYERS").filter((row) => row.Player === "P2").length, 1);
+});
+
+test("no place is given by chance to one of several players who went out in the same round", () => {
+  // Two of the top four are out: one direct place is left for the four losing quarterfinalists.
+  const env = load({players: outOf("P2", "P4"), matches: bracket("nk27-oq1", "P3")});
+  env.automation();
+  assert.deepEqual(names(env.rows("PLAYERS", "nk27-groups")), ["P1", "P3"]);
+  assert.equal(env.rows("PLAYERS", "nk27-lcq").length, 0);
+  const oq1 = env.context.tournamentById_("nk27-oq1");
+  assert.match(env.context.tournamentApprovalText_(oq1), /P1, P3\n   1 place\(s\) not filled automatically/);
+  // A losing quarterfinalist who is disqualified only leaves an empty LCQ place.
+  const one = load({players: outOf("P7"), matches: bracket("nk27-oq1", "P3")});
+  one.automation();
+  assert.deepEqual(names(one.rows("PLAYERS", "nk27-groups")), ["P1", "P2", "P3"]);
+  assert.deepEqual(names(one.rows("PLAYERS", "nk27-lcq")), ["P4", "P5", "P6", "P8"]);
 });
 
 test("an LCQ player who qualifies directly later leaves the LCQ; a second LCQ place counts once", () => {

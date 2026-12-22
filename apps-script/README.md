@@ -169,6 +169,22 @@ Untick it to close earlier. Discord commands (`/register`, `/checkin` …) still
 work on the active tournament only: switch the active tournament before each
 qualifier. The Discord role is made for each tournament once it is active.
 
+`Results Approved` (checkbox) holds every move to a next stage until an organiser
+has checked the replays. Until then nobody gets a direct place, an LCQ or group
+place, or is taken out of a later qualifier. This also counts for the LCQ, group
+stage and knockout stage. Steps after a stage ends:
+
+1. Check the duel replays of the top 8 (and recordings where a replay fails).
+2. Take a cheater out by setting `Status` to `Disqualified` in Tournament Players.
+3. Choose **Approve results and move players on**. It lists who goes where; Yes
+   ticks the box and the automation moves the players within five minutes.
+
+In a single elimination everyone below a disqualified player moves up, but a place
+is never given by chance to one of several players who went out in the same round:
+it stays empty and the menu says so. In group and double-elimination stages the
+place always stays empty. Fill such a place by hand. Unticking the box later does
+not take back players who already moved on.
+
 `Auto-fill Entries` (checkbox) adds the players from `Entry From` to
 `Tournament Players` as `Registered`, within five minutes after those places are
 decided. It copies name, IDs, country and province. Not added: players who

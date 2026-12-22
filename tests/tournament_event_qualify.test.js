@@ -42,8 +42,8 @@ const oq1Matches = [
 ];
 const player = (name, discord, geo, tournament) => ({Player: name, "Discord User ID": discord, "GeoGuessr User ID": geo, "Tournament ID": tournament});
 const tournaments = [
-  {"Tournament ID": "oq1", "Tournament Name": "Open Qualifier 1", Event: "NK-2027", "Event Phase": "oq1", "Event Qualifies": 4},
-  {"Tournament ID": "oq2", "Tournament Name": "Open Qualifier 2", Event: "nk-2027", "Event Phase": "oq2", "Event Qualifies": 4},
+  {"Tournament ID": "oq1", "Tournament Name": "Open Qualifier 1", Event: "NK-2027", "Event Phase": "oq1", "Event Qualifies": 4, "Results Approved": true},
+  {"Tournament ID": "oq2", "Tournament Name": "Open Qualifier 2", Event: "nk-2027", "Event Phase": "oq2", "Event Qualifies": 4, "Results Approved": true},
   {"Tournament ID": "cup", "Tournament Name": "Losse cup", Event: "", "Event Qualifies": 0},
 ];
 const players = [

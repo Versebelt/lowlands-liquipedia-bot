@@ -20,6 +20,7 @@ function onOpen() {
     .addItem("Generate official bracket — checked-in", "generateTournamentBracket")
     .addItem("Add third-place match to active bracket", "addTournamentThirdPlaceMatch")
     .addItem("Run bracket automation now", "runTournamentBracketAutomation")
+    .addItem("Approve results and move players on", "approveTournamentResults")
     .addItem("Sync Public bracket", "syncTournamentPublicSpreadsheet")
     .addSeparator()
     .addItem("Set Discord API secret", "setTournamentApiSecret")
@@ -51,7 +52,7 @@ const TOURNAMENT = {
       "Auto-generate Official Bracket", "Official Bracket Generated At", "Bracket Generation Error",
       "Event", "Event Phase", "Event Qualifies", "Entry From", "Groups", "Advance Count",
       "Visibility", "Allowed Countries", "Discord Role ID", "Third-Place Match",
-      "Open Registration", "Auto-fill Entries",
+      "Open Registration", "Auto-fill Entries", "Results Approved",
     ],
     PLAYERS: [
       "Seed", "Player", "GeoGuessr User ID", "Discord", "Discord User ID", "Country",
@@ -1413,6 +1414,7 @@ function tournamentValidation_(ss) {
   column("Third-Place Match").insertCheckboxes();
   column("Open Registration").insertCheckboxes();
   column("Auto-fill Entries").insertCheckboxes();
+  column("Results Approved").insertCheckboxes();
   column("Visibility").setDataValidation(list(TOURNAMENT.VISIBILITY, "Hidden: not on the website, Discord announcements only in the admin channel. Empty = Public."));
   column("Event").setDataValidation(list(Object.keys(TOURNAMENT.EVENTS), "Leave empty for a tournament outside an event."));
   column("Event Phase").setDataValidation(list(phases.filter((phase, index) => phases.indexOf(phase) === index), "Phase ID from the event page on the website."));
@@ -1625,6 +1627,29 @@ function tournamentPlacements_(tournamentId) {
   return placed.filter((name, index) => name && !["BYE", "TBD"].includes(name.toUpperCase()) && placed.indexOf(name) === index);
 }
 
+// The players on final places "from" to "to" who may move on in the event. Nobody does until an organiser has
+// checked the replays and ticked "Results Approved". A player set to Disqualified loses the place: in a single
+// elimination everyone below moves up, except where that would mean choosing between players who went out in the
+// same round; that place stays empty for the organisers to decide. In other formats the place simply stays empty.
+function tournamentAdvancing_(tournament, from, to, ignoreApproval) {
+  if (!ignoreApproval && !tournamentBool_(tournament["Results Approved"])) return [];
+  const ss = SpreadsheetApp.getActiveSpreadsheet(), id = String(tournament["Tournament ID"] || ""), places = tournamentPlacements_(id);
+  const out = tournamentRowsFor_(ss.getSheetByName(TOURNAMENT.SHEETS.PLAYERS), id)
+    .filter((row) => String(row.Status) === "Disqualified").map((row) => String(row.Player || ""));
+  if (!places.some((name) => out.includes(name))) return places.slice(from - 1, to);
+  if (tournamentBracketFormat_(tournament) !== "single-elimination") return places.slice(from - 1, to).filter((name) => !out.includes(name));
+  const kept = places.filter((name) => !out.includes(name)), matches = tournamentRowsFor_(ss.getSheetByName(TOURNAMENT.SHEETS.MATCHES), id);
+  const third = matches.find((row) => tournamentIsThirdPlace_(row) && row.Winner);
+  const lostIn = (name) => {
+    if (places.indexOf(name) < 2 || (third && [third["Player 1"], third["Player 2"]].map(String).includes(name))) return name;
+    const lost = matches.find((row) => row.Winner && String(row.Winner) !== name && [row["Player 1"], row["Player 2"]].map(String).includes(name));
+    return lost ? String(lost["Match ID"]).replace(/-M\d+$/, "") : name;
+  };
+  const rounds = kept.map(lostIn);
+  return kept.filter((name, index) => index >= from - 1 && index < to
+    && rounds.indexOf(rounds[index]) >= from - 1 && rounds.lastIndexOf(rounds[index]) < to);
+}
+
 // Players who already earned a place through another tournament of the same
 // event, with their Discord and GeoGuessr IDs from that tournament.
 function tournamentEventQualifiers_(event, exceptTournamentId) {
@@ -1634,7 +1659,7 @@ function tournamentEventQualifiers_(event, exceptTournamentId) {
     const id = String(tournament["Tournament ID"] || ""), spots = Number(tournament["Event Qualifies"] || 0);
     if (id === exceptTournamentId || spots < 1 || tournamentEventKey_(tournament.Event) !== event) return;
     const rows = tournamentRowsFor_(players, id);
-    tournamentPlacements_(id).slice(0, spots).forEach((name) => {
+    tournamentAdvancing_(tournament, 1, spots).forEach((name) => {
       const row = rows.find((player) => String(player.Player || "") === name) || {};
       result.push({player: name, tournament: String(tournament["Tournament Name"] || id),
         discordId: String(row["Discord User ID"] || ""), geoId: String(row["GeoGuessr User ID"] || "").toLowerCase()});
@@ -1664,8 +1689,8 @@ function tournamentEntryList_(tournament) {
       result.push({discordId: item, geoId: item.toLowerCase(), row: null});
       return;
     }
-    const id = range[1].toLowerCase(), rows = tournamentRowsFor_(players, id);
-    tournamentPlacements_(id).slice(Number(range[2]) - 1, Number(range[3] || range[2])).forEach((name) => {
+    const id = range[1].toLowerCase(), rows = tournamentRowsFor_(players, id), source = tournamentById_(id);
+    (source ? tournamentAdvancing_(source, Number(range[2]), Number(range[3] || range[2])) : []).forEach((name) => {
       const row = rows.find((player) => String(player.Player || "") === name) || {};
       result.push({discordId: String(row["Discord User ID"] || ""), geoId: String(row["GeoGuessr User ID"] || "").toLowerCase(), row: row.Player ? row : null});
     });
@@ -1746,6 +1771,8 @@ function tournamentWebsiteSummary_(row, participantCount, matchCount, winner) {
     event: tournamentEventKey_(row.Event), event_phase: tournamentEventKey_(row["Event Phase"]),
     allowed_countries: tournamentAllowedCountries_(row), registration_open: tournamentRegistrationOpen_(row),
     ...(tournamentHidden_(row) ? {hidden: true} : {}),
+    // Event tournaments: until this is true the places are provisional.
+    ...(tournamentEventKey_(row.Event) ? {results_approved: tournamentBool_(row["Results Approved"])} : {}),
   };
 }
 
@@ -2214,8 +2241,50 @@ function tournamentRegisterEvent_(payload) {
 
 // ---- Moving players through an event ---------------------------------------------------------------------------
 
+// Menu: shows who would move on from a finished event tournament and, after a yes, ticks "Results Approved".
+function approveTournamentResults() {
+  setupTournamentSystem();
+  const ui = SpreadsheetApp.getUi(), sheet = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(TOURNAMENT.SHEETS.TOURNAMENTS);
+  const waiting = tournamentRows_(sheet).filter((row) => tournamentEventKey_(row.Event) && !tournamentBool_(row["Results Approved"]) && tournamentResultsComplete_(row));
+  if (!waiting.length) {
+    ui.alert("Nothing to approve", "No finished event tournament is waiting for approval.", ui.ButtonSet.OK);
+    return;
+  }
+  const prompt = ui.prompt("Approve results", waiting.map((row) => row["Tournament ID"] + " — " + row["Tournament Name"]).join("\n")
+    + "\n\nEnter Tournament ID:", ui.ButtonSet.OK_CANCEL);
+  if (prompt.getSelectedButton() !== ui.Button.OK) return;
+  const id = String(prompt.getResponseText() || "").trim(), tournament = waiting.find((row) => String(row["Tournament ID"]) === id);
+  if (!tournament) throw Error("Unknown or unfinished tournament: " + id);
+  if (ui.alert("Approve " + tournament["Tournament Name"] + "?", tournamentApprovalText_(tournament), ui.ButtonSet.YES_NO) !== ui.Button.YES) return;
+  tournamentUpdateRow_(tournament, {"Results Approved": true});
+  tournamentLog_("sheet", "results_approved", "", tournamentPlacements_(id).slice(0, 8).join(", "), id);
+  SpreadsheetApp.getActiveSpreadsheet().toast("Approved. Players move on within five minutes.", "GeoNederland Tournament", 6);
+}
+
+// Finished, including a third-place match that decides a direct place.
+function tournamentResultsComplete_(tournament) {
+  const places = tournamentPlacements_(tournament["Tournament ID"]);
+  return places.length > 0 && places.length >= Number(tournament["Event Qualifies"] || 0);
+}
+
+function tournamentApprovalText_(tournament) {
+  const ss = SpreadsheetApp.getActiveSpreadsheet(), id = String(tournament["Tournament ID"]), lines = [];
+  const out = tournamentRowsFor_(ss.getSheetByName(TOURNAMENT.SHEETS.PLAYERS), id).filter((row) => String(row.Status) === "Disqualified").map((row) => row.Player);
+  const line = (label, from, to) => {
+    const names = tournamentAdvancing_(tournament, from, to, true), empty = to - from + 1 - names.length;
+    lines.push(label + " (places " + from + "-" + to + "): " + (names.join(", ") || "nobody") + (empty > 0 ? "\n   " + empty + " place(s) not filled automatically" : ""));
+  };
+  if (Number(tournament["Event Qualifies"] || 0) > 0) line("Direct place", 1, Number(tournament["Event Qualifies"]));
+  tournamentRows_(ss.getSheetByName(TOURNAMENT.SHEETS.TOURNAMENTS)).forEach((target) => String(target["Entry From"] || "").split(/[,;\n]+/).forEach((item) => {
+    const range = item.trim().match(/^([a-z0-9-]+)\s*:\s*(\d+)(?:\s*-\s*(\d+))?$/i);
+    if (range && range[1].toLowerCase() === id.toLowerCase()) line("To " + target["Tournament Name"], Number(range[2]), Number(range[3] || range[2]));
+  }));
+  if (out.length) lines.push("Disqualified: " + out.join(", "));
+  return lines.join("\n\n") + "\n\nReplays checked? To take someone out first, choose No and set that player to Disqualified in Tournament Players.";
+}
+
 // Every five minutes: players with a direct place leave the later qualifiers (freeing their spot), and tournaments
-// with "Auto-fill Entries" get the players from their "Entry From" list as soon as those places are decided.
+// with "Auto-fill Entries" get the players from their "Entry From" list, once the results they come from are approved.
 // Hidden tournaments, tournaments that already have matches, and players who withdrew or were disqualified, are left alone.
 function tournamentEventAutomation_() {
   const ss = SpreadsheetApp.getActiveSpreadsheet(), result = {released: 0, filled: 0};
