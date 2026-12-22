@@ -7,6 +7,7 @@ party links or Discord IDs.
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Any
@@ -99,6 +100,11 @@ def _is_stream(match: dict[str, Any]) -> bool:
     return bool(match.get("highlighted")) and (bool(match.get("admin_released")) or str(match.get("status")) == "Live")
 
 
+def _is_tiebreak(match: dict[str, Any]) -> bool:
+    """An extra group match the script adds when a tie decides who advances (<id>-GA-T1-M1)."""
+    return bool(re.search(r"-G[A-Z]-T\d+-M\d+$", str(match.get("match_id") or ""))) and _playable(match)
+
+
 def _is_result(match: dict[str, Any]) -> bool:
     return str(match.get("status")) == "Complete" and bool(str(match.get("winner") or "").strip())
 
@@ -131,6 +137,8 @@ def baseline(matches: list[dict[str, Any]], now: datetime) -> State:
             done.add("stream")
         if _is_result(match):
             done.add("result")
+        if _is_tiebreak(match):
+            done.add("tiebreak")
         if _reminder_due(match, now) or (_start(match) or now) < now:
             done.add("reminder")
         shift = _shift(match)
@@ -186,6 +194,10 @@ def announcements(
             text = f"**Result:** **{winner}** beats {loser}" + (f" {score}" if score else "") + (f" ({round_name})" if round_name else "") + "."
             opponent = next_opponent(matches, winner, match_id)
             post("result", text + (f" Next up for {winner}: {opponent}." if opponent else ""))
+        if _is_tiebreak(match) and "tiebreak" not in done:
+            done.add("tiebreak")
+            if not _is_result(match):
+                post("result", f"**Tiebreak{f' in {round_name}' if round_name else ''}:** {one} vs {two} (best of 1).")
         shift = _shift(match)
         if (_playable(match) and shift and shift > now and str(match.get("status") or "") in PRE_START
                 and not _shift_told(done, shift)):

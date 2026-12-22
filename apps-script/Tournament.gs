@@ -402,7 +402,8 @@ function tournamentRenderPublicSections_(sheet, config, matches, format) {
   sorted.forEach((match) => {
     const round = String(match.round || ""), day = String(match.match_id).match(/-S(\d+)-M\d+$/);
     const title = format === "round-robin" ? round : /^Upper/.test(round) ? "Upper bracket" : /^Lower/.test(round) ? "Lower bracket" : "Grand final";
-    const name = format === "round-robin" && day ? "Matchday " + day[1] : round;
+    const tiebreak = tournamentTiebreakLevel_(match);
+    const name = format !== "round-robin" ? round : tiebreak ? "Tiebreak" + (tiebreak > 1 ? " " + tiebreak : "") : day ? "Matchday " + day[1] : round;
     let section = sections.find((item) => item.title === title);
     if (!section) sections.push(section = {title, columns: []});
     let column = section.columns.find((item) => item.name === name);
@@ -1323,21 +1324,123 @@ function tournamentBuildRoundRobin_(tournament, players) {
   return {rows, bracketSize: players.length, playerCount: players.length};
 }
 
+// Tiebreak matches belong to their group but do not count in its table. Their
+// ID holds the tiebreak round: <id>-GA-T1-M1. Zero for every other match.
+function tournamentTiebreakLevel_(match) {
+  const found = String((match || {}).match_id || "").match(/-G[A-Z]-T(\d+)-M\d+$/);
+  return found ? Number(found[1]) : 0;
+}
+
 // Group tables: match wins first, then the head-to-head result, then map
-// difference over the whole group. Ties beyond that keep draw order and are
-// settled by the organisers.
+// difference over the whole group, then tiebreak matches.
 function tournamentGroupStandings_(matches) {
-  return tournamentGroupTables_(matches).map((group) => {
-    const rows = Object.values(group.rows);
-    return {name: group.name, standings: tournamentSplitTies_(rows, (row) => row.wins)
-      .flatMap((tied) => tournamentSettleTie_(tied, group.matches))};
+  return tournamentGroupResults_(matches).map(({name, standings}) => ({name, standings}));
+}
+
+// The group tables plus what is still undecided: "complete" once every regular
+// match has a winner, and "open" with the ties that only a tiebreak can settle.
+function tournamentGroupResults_(matches) {
+  const all = matches || [], tiebreaks = all.filter(tournamentTiebreakLevel_);
+  return tournamentGroupTables_(all.filter((match) => !tournamentTiebreakLevel_(match))).map((group) => {
+    const open = [], own = tiebreaks.filter((match) => String(match.round || "") === group.name);
+    const standings = tournamentSplitTies_(Object.values(group.rows), (row) => row.wins)
+      .flatMap((tied) => tournamentSettleTie_(tied, group.matches, own, 1, open));
+    return {name: group.name, standings, open, complete: group.matches.every((match) => match.winner)};
   });
+}
+
+// Ties that decide who gets which place in the next phase. A cut of 3 lies
+// between places 3 and 4; a tie that stays on one side of every cut is harmless.
+function tournamentDecidingTies_(group, cuts) {
+  if (!group.complete) return [];
+  return group.open.filter((tie) => {
+    const start = group.standings.findIndex((row) => tie.players.includes(row.player));
+    return cuts.some((cut) => cut > start && cut < start + tie.players.length);
+  });
+}
+
+// The cuts follow from the tournaments that take players from this one: with
+// four groups, "groups:1-4" and "groups:5-12" cut every group after places 1 and 3.
+function tournamentGroupCuts_(tournament, groupCount) {
+  const id = String(tournament["Tournament ID"] || "").toLowerCase(), places = [];
+  tournamentRows_(SpreadsheetApp.getActiveSpreadsheet().getSheetByName(TOURNAMENT.SHEETS.TOURNAMENTS)).forEach((row) => {
+    String(row["Entry From"] || "").split(/[,;\n]+/).forEach((item) => {
+      const range = item.trim().match(/^([a-z0-9-]+)\s*:\s*(\d+)(?:\s*-\s*(\d+))?$/i);
+      if (range && range[1].toLowerCase() === id) places.push(Number(range[2]) - 1, Number(range[3] || range[2]));
+    });
+  });
+  places.push(Number(tournament["Event Qualifies"] || 0));
+  const cuts = places.flatMap((place) => [Math.floor(place / groupCount), Math.ceil(place / groupCount)]).filter((cut) => cut > 0);
+  // Nothing set up yet: at least the group winner has to be clear.
+  return cuts.length ? Array.from(new Set(cuts)) : [1];
+}
+
+// Adds the tiebreak matches a finished group needs: every tied player meets
+// every other once, best of 1. Still level afterwards means another round.
+// Safe to run again; it only adds what is missing.
+function tournamentAddTiebreaks_(tournament) {
+  const id = String(tournament["Tournament ID"] || ""), ss = SpreadsheetApp.getActiveSpreadsheet();
+  if (tournamentBracketFormat_(tournament) !== "round-robin" || tournament["Archived At"]) return 0;
+  const sheet = ss.getSheetByName(TOURNAMENT.SHEETS.MATCHES), rows = tournamentRowsFor_(sheet, id);
+  const matches = rows.map(tournamentPublicMatch_), groups = tournamentGroupResults_(matches);
+  if (!groups.length) return 0;
+  const cuts = tournamentGroupCuts_(tournament, groups.length), settings = tournamentBracketSettings_(tournament), added = [];
+  let order = Math.max(0, ...matches.map((match) => match.order));
+  groups.filter((group) => group.complete).forEach((group) => {
+    const ties = tournamentDecidingTies_(group, cuts), letter = group.name.replace(/^Group /, "");
+    const own = matches.map((match, index) => ({match, row: rows[index], level: tournamentTiebreakLevel_(match)}))
+      .filter((item) => item.level && item.match.round === group.name);
+    // A corrected result can make a tiebreak pointless: take the players out of matches that have not started.
+    own.forEach(({match, row, level}) => {
+      if (match.winner || match.party_url || !tournamentBeforeStart_(row) || match.player1 === "TBD") return;
+      if (ties.some((tie) => tie.level === level && tie.players.includes(match.player1) && tie.players.includes(match.player2))) return;
+      row.__sheet = sheet;
+      tournamentWriteMatch_(row, {"Player 1": "TBD", "Player 2": "TBD", "Player 1 Ready": false, "Player 2 Ready": false, Status: "Waiting for opponent"});
+      tournamentLog_("automation", "tiebreak_cancelled", match.match_id, match.player1 + " - " + match.player2, id);
+    });
+    ties.forEach((tie) => {
+      const level = own.filter((item) => item.level === tie.level);
+      let number = Math.max(0, ...level.map((item) => Number(item.match.match_id.match(/-M(\d+)$/)[1])));
+      tie.players.forEach((first, i) => tie.players.slice(i + 1).forEach((second, offset) => {
+        if (level.some(({match}) => [match.player1, match.player2].includes(first) && [match.player1, match.player2].includes(second))) return;
+        // Take turns as player 1, who hosts the party.
+        const pair = offset % 2 ? [second, first] : [first, second];
+        added.push(tournamentMatchRow_({
+          id: id + "-G" + letter + "-T" + tie.level + "-M" + ++number, round: group.name, order: ++order,
+          player1: pair[0], player2: pair[1], bestOf: 1, presets: [settings.presets[0]], tournamentId: id,
+        }));
+      }));
+    });
+  });
+  if (!added.length) return 0;
+  sheet.getRange(tournamentNextRow_(sheet), 1, added.length, TOURNAMENT.HEADERS.MATCHES.length).setValues(added);
+  tournamentForgetReads_();
+  added.forEach((row) => tournamentLog_("automation", "tiebreak_added", row[0], row[3] + " - " + row[4], id));
+  tournamentFormat_(ss);
+  if (tournamentSpreadsheetId_(tournament["Public Spreadsheet ID"])) tournamentSyncPublicSpreadsheet_(tournament);
+  return added.length;
+}
+
+// Never lets a problem here undo or hide the result that was just confirmed;
+// the automation tries again every five minutes.
+function tournamentTryTiebreaks_(tournament) {
+  if (tournamentBracketFormat_(tournament) !== "round-robin") return 0;
+  try {
+    // Look first: only a finished group with an open tie or earlier tiebreaks needs the lock.
+    const matches = tournamentPublicMatchesFor_(tournament["Tournament ID"]), tiebreaks = matches.some(tournamentTiebreakLevel_);
+    if (!tournamentGroupResults_(matches).some((group) => group.complete && (group.open.length || tiebreaks))) return 0;
+    return tournamentLocked_(() => tournamentAddTiebreaks_(tournament));
+  } catch (error) {
+    tournamentLogOnce_("tiebreak_error", String(error.message || error), String(tournament["Tournament ID"] || ""));
+    return 0;
+  }
 }
 
 // Orders players with equal match wins. Only their matches against each other
 // count first (wins, then map difference); whoever is still tied goes through
-// the same steps again. Map difference over the whole group comes last.
-function tournamentSettleTie_(rows, matches) {
+// the same steps again. Then map difference over the whole group counts, and
+// last the tiebreak matches, once all of them have been played.
+function tournamentSettleTie_(rows, matches, tiebreaks, level, open) {
   if (rows.length < 2) return rows;
   const names = rows.map((row) => row.player);
   const mutual = matches.filter((match) => names.includes(String(match.player1 || "")) && names.includes(String(match.player2 || "")));
@@ -1350,8 +1453,13 @@ function tournamentSettleTie_(rows, matches) {
   ];
   for (const step of steps) {
     const parts = tournamentSplitTies_(rows, step);
-    if (parts.length > 1) return parts.flatMap((part) => tournamentSettleTie_(part, matches));
+    if (parts.length > 1) return parts.flatMap((part) => tournamentSettleTie_(part, matches, tiebreaks, level, open));
   }
+  const played = tiebreaks.filter((match) => match.winner && tournamentTiebreakLevel_(match) === level
+    && names.includes(String(match.player1)) && names.includes(String(match.player2)));
+  const pairs = new Set(played.map((match) => [match.player1, match.player2].sort().join("\n")));
+  if (pairs.size === names.length * (names.length - 1) / 2) return tournamentSettleTie_(rows, played, tiebreaks, level + 1, open);
+  open.push({players: names, level});
   return rows;
 }
 
@@ -1387,15 +1495,17 @@ function tournamentGroupTables_(matches) {
 
 // Final order of a finished double-elimination or group bracket; empty while
 // matches are still open. Groups interleave: every group winner, then every
-// runner-up, and so on.
-function tournamentPlacementsFor_(format, matches) {
+// runner-up, and so on. Groups also wait for the tiebreaks at their cuts.
+function tournamentPlacementsFor_(format, matches, cutsFor) {
   const real = (name) => name && !["BYE", "TBD"].includes(String(name).toUpperCase());
   const loserOf = (match) => String(match.player1) === String(match.winner) ? String(match.player2) : String(match.player1);
   const placed = [];
   if (format === "round-robin") {
-    const groupMatches = (matches || []).filter((match) => /^Group /.test(String(match.round || "")));
-    if (!groupMatches.length || groupMatches.some((match) => !match.winner)) return [];
-    const groups = tournamentGroupStandings_(groupMatches), depth = Math.max(...groups.map((group) => group.standings.length));
+    const groups = tournamentGroupResults_(matches);
+    if (!groups.length || groups.some((group) => !group.complete)) return [];
+    const cuts = cutsFor && groups.some((group) => group.open.length) ? cutsFor(groups.length) : [];
+    if (groups.some((group) => tournamentDecidingTies_(group, cuts).length)) return [];
+    const depth = Math.max(...groups.map((group) => group.standings.length));
     for (let position = 0; position < depth; position++) {
       groups.forEach((group) => { if (group.standings[position]) placed.push(group.standings[position].player); });
     }
@@ -1636,7 +1746,8 @@ function tournamentEventKey_(value) {
 // formats are handled by tournamentPlacementsFor_.
 function tournamentPlacements_(tournamentId) {
   const tournament = tournamentById_(tournamentId), format = tournamentBracketFormat_(tournament);
-  if (format !== "single-elimination") return tournamentPlacementsFor_(format, tournamentPublicMatchesFor_(tournamentId));
+  if (format !== "single-elimination") return tournamentPlacementsFor_(format, tournamentPublicMatchesFor_(tournamentId),
+    (groupCount) => tournamentGroupCuts_(tournament, groupCount));
   const sheet = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(TOURNAMENT.SHEETS.MATCHES);
   const matches = tournamentRowsFor_(sheet, tournamentId).map((row) => {
     const found = String(row["Match ID"] || "").match(/-R(\d+)-M\d+$/);
@@ -1955,6 +2066,8 @@ function runTournamentBracketAutomation(e) {
   }
   tournamentRows_(tournamentsSheet).forEach((tournament) => {
     const id = String(tournament["Tournament ID"] || "");
+    // Also catches results that were typed into the sheet.
+    tournamentTryTiebreaks_(tournament);
     try {
       const hasMatches = tournamentRowsFor_(matchesSheet, id).length > 0;
       const decision = tournamentAutomationDecision_(tournament, now, hasMatches);
@@ -2507,6 +2620,8 @@ function tournamentResolve_(match, actor, winner, score) {
     }
   });
   tournamentLog_(actor, "resolve", match["Match ID"], name + " " + String(score || ""));
+  const tournament = tournamentActive_();
+  if (tournament) tournamentTryTiebreaks_(tournament);
   return result;
 }
 
