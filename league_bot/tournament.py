@@ -117,8 +117,10 @@ def tournament_match_embed(
     embed.add_field(
         name="Party host",
         value=(
-            f"**{player_one}** is de bovenste/linker speler en maakt de GeoGuessr-party aan. "
-            "Deze speler stuurt de partylink hier in; de tegenstander joint via die link."
+            f"**{player_one}** maakt de GeoGuessr-party aan en stuurt de partylink hier in. "
+            f"Geen abonnement? Dan doet **{player_two}** dat. Allebei niet? Meld het bij de organisatie.\n"
+            f"*{player_one} hosts the party and submits the link. No subscription? Then {player_two} does. "
+            "Neither of you? Tell the organisers.*"
         ),
         inline=False,
     )

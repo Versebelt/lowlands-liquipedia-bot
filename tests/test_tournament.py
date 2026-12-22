@@ -66,7 +66,8 @@ class TournamentTests(unittest.TestCase):
         self.assertIn("Not ready", embed.fields[0].value)
         host_field = next(field for field in embed.fields if field.name == "Party host")
         self.assertIn("Trekk", host_field.value)
-        self.assertIn("bovenste/linker speler", host_field.value)
+        self.assertIn("Dan doet **Matedu** dat", host_field.value)
+        self.assertIn("No subscription? Then Matedu does", host_field.value)
         self.assertTrue(any(field.name == "Reglement" for field in embed.fields))
         self.assertTrue(any("Waiting for admin start permission" in field.value for field in embed.fields))
 

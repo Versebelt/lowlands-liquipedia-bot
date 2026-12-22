@@ -133,3 +133,19 @@ test("expected times: batch per match, new column on an old sheet, closed matche
   assert.throws(() => context.tournamentHandleAction_({action: "expected", times: {"cup-R1-M1": "straks"}}), /ISO date/);
   assert.throws(() => context.tournamentHandleAction_({action: "expected"}), /object/);
 });
+
+test("either player can host the party, with a party link or the lobby's invite link", () => {
+  const {context, sheets, H} = load();
+  const matches = sheets[H.SHEETS.MATCHES], players = sheets[H.SHEETS.PLAYERS];
+  const put = (target, headers, row, header, value) => { target.values[row][headers.indexOf(header)] = value; };
+  ["Player 1 Ready", "Player 2 Ready"].forEach((header) => put(matches, H.HEADERS.MATCHES, 1, header, true));
+  put(matches, H.HEADERS.MATCHES, 1, "Status", "Ready to start");
+  ["111", "222", "333"].forEach((id, index) => put(players, H.HEADERS.PLAYERS, index + 1, "Discord User ID", id));
+  const party = (discord, url) => context.tournamentHandleAction_({action: "party", match_id: "cup-R1-M1", discord_user_id: discord, url});
+  assert.equal(party("222", "https://www.geoguessr.com/join/ABC123").party_url, "https://www.geoguessr.com/join/ABC123");
+  assert.equal(party("111", "https://www.geoguessr.com/nl/party/abc-123").status, "Live");
+  assert.throws(() => party("333", "https://www.geoguessr.com/join/ABC123"), /not a player in this match/);
+  for (const bad of ["https://www.geoguessr.com/join/", "https://geoguessr.com.evil.nl/join/ABC", "https://www.geoguessr.com/maps/x", "ABC123"]) {
+    assert.throws(() => party("111", bad), /valid GeoGuessr party link/, bad);
+  }
+});
