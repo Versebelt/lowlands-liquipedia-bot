@@ -51,6 +51,7 @@ const TOURNAMENT = {
       "Auto-generate Official Bracket", "Official Bracket Generated At", "Bracket Generation Error",
       "Event", "Event Phase", "Event Qualifies", "Entry From", "Groups", "Advance Count",
       "Visibility", "Allowed Countries", "Discord Role ID", "Third-Place Match",
+      "Open Registration", "Auto-fill Entries",
     ],
     PLAYERS: [
       "Seed", "Player", "GeoGuessr User ID", "Discord", "Discord User ID", "Country",
@@ -979,6 +980,11 @@ function tournamentIsThirdPlace_(match) {
   return id.endsWith(TOURNAMENT_THIRD_PLACE_SUFFIX) || round === TOURNAMENT_THIRD_PLACE_ROUND;
 }
 
+// Ticked in the Tournaments tab, or needed because exactly three players qualify.
+function tournamentNeedsThirdPlace_(tournament) {
+  return tournamentBool_(tournament["Third-Place Match"]) || Number(tournament["Event Qualifies"] || 0) === 3;
+}
+
 function addTournamentThirdPlaceMatch() {
   setupTournamentSystem();
   const tournament = tournamentActive_();
@@ -1098,7 +1104,7 @@ function tournamentGenerateOfficialBracket_(tournament, options) {
   tournamentUpdateRow_(tournament, {"Official Bracket Generated At": generatedAt, "Bracket Generation Error": ""});
   tournamentLog_(settings.actor || "automation", "generate_bracket", "", "Generated " + definition.bracketSize + "-player official bracket", id);
   // "Third-Place Match" ticked in the Tournaments tab: add it now (needs exactly two semifinals).
-  if (tournamentBool_(tournament["Third-Place Match"]) && tournamentBracketFormat_(tournament) === "single-elimination"
+  if (tournamentNeedsThirdPlace_(tournament) && tournamentBracketFormat_(tournament) === "single-elimination"
       && !tournamentIsLowlandsPlayoffs_(tournament) && definition.bracketSize >= 4) {
     try {
       tournamentAddThirdPlace_(tournament, settings.actor || "automation");
@@ -1405,6 +1411,8 @@ function tournamentValidation_(ss) {
   // Free text (empty, ALL or a list of country codes): remove any dropdown it inherited from Visibility.
   column("Allowed Countries").clearDataValidations();
   column("Third-Place Match").insertCheckboxes();
+  column("Open Registration").insertCheckboxes();
+  column("Auto-fill Entries").insertCheckboxes();
   column("Visibility").setDataValidation(list(TOURNAMENT.VISIBILITY, "Hidden: not on the website, Discord announcements only in the admin channel. Empty = Public."));
   column("Event").setDataValidation(list(Object.keys(TOURNAMENT.EVENTS), "Leave empty for a tournament outside an event."));
   column("Event Phase").setDataValidation(list(phases.filter((phase, index) => phases.indexOf(phase) === index), "Phase ID from the event page on the website."));
@@ -1460,6 +1468,11 @@ function tournamentReadOnly_(fn) {
   } finally {
     TOURNAMENT_READ_MEMO_ = null;
   }
+}
+
+// Call after writing rows while the memo is on, so the next read sees them.
+function tournamentForgetReads_() {
+  if (TOURNAMENT_READ_MEMO_) TOURNAMENT_READ_MEMO_ = {};
 }
 
 function tournamentRows_(sheet) {
@@ -1586,7 +1599,7 @@ function tournamentEventKey_(value) {
 // runner-up, then players by the round they were knocked out in. Other
 // formats are handled by tournamentPlacementsFor_.
 function tournamentPlacements_(tournamentId) {
-  const format = tournamentBracketFormat_(tournamentById_(tournamentId));
+  const tournament = tournamentById_(tournamentId), format = tournamentBracketFormat_(tournament);
   if (format !== "single-elimination") return tournamentPlacementsFor_(format, tournamentPublicMatchesFor_(tournamentId));
   const sheet = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(TOURNAMENT.SHEETS.MATCHES);
   const matches = tournamentRowsFor_(sheet, tournamentId).map((row) => {
@@ -1601,6 +1614,9 @@ function tournamentPlacements_(tournamentId) {
   if (third && third.Winner) {
     const winner = String(third.Winner);
     placed.push(winner, String(third["Player 1"]) === winner ? String(third["Player 2"]) : String(third["Player 1"]));
+  } else if (last > 1 && (third || tournamentNeedsThirdPlace_(tournament || {}))) {
+    // Third place still has to be played: only the finalists' places are certain, so nobody qualifies too early.
+    return placed;
   }
   for (let round = last - 1; round >= 1; round--) {
     matches.filter((match) => match.round === round && match.winner)
@@ -1645,13 +1661,13 @@ function tournamentEntryList_(tournament) {
   String(tournament["Entry From"] || "").split(/[,;\n]+/).map((item) => item.trim()).filter(Boolean).forEach((item) => {
     const range = item.match(/^([a-z0-9-]+)\s*:\s*(\d+)(?:\s*-\s*(\d+))?$/i);
     if (!range) {
-      result.push({discordId: item, geoId: item.toLowerCase()});
+      result.push({discordId: item, geoId: item.toLowerCase(), row: null});
       return;
     }
     const id = range[1].toLowerCase(), rows = tournamentRowsFor_(players, id);
     tournamentPlacements_(id).slice(Number(range[2]) - 1, Number(range[3] || range[2])).forEach((name) => {
       const row = rows.find((player) => String(player.Player || "") === name) || {};
-      result.push({discordId: String(row["Discord User ID"] || ""), geoId: String(row["GeoGuessr User ID"] || "").toLowerCase()});
+      result.push({discordId: String(row["Discord User ID"] || ""), geoId: String(row["GeoGuessr User ID"] || "").toLowerCase(), row: row.Player ? row : null});
     });
   });
   return result;
@@ -1895,6 +1911,12 @@ function runTournamentBracketAutomation(e) {
   const ss = SpreadsheetApp.getActiveSpreadsheet(), tournamentsSheet = ss.getSheetByName(TOURNAMENT.SHEETS.TOURNAMENTS);
   const matchesSheet = ss.getSheetByName(TOURNAMENT.SHEETS.MATCHES), now = new Date();
   let generated = 0, failed = 0;
+  // Separate from the brackets: a problem here must never stop a bracket from being generated.
+  try {
+    tournamentEventAutomation_();
+  } catch (error) {
+    tournamentLog_("automation", "event_automation_error", "", String(error.message || error));
+  }
   tournamentRows_(tournamentsSheet).forEach((tournament) => {
     const id = String(tournament["Tournament ID"] || "");
     try {
@@ -1920,11 +1942,11 @@ function runTournamentBracketAutomation(e) {
   return {generated, failed};
 }
 
-function tournamentPlayerByDiscord_(discordUserId, discordName, discordDisplayName) {
+function tournamentPlayerByDiscord_(discordUserId, discordName, discordDisplayName, tournamentId) {
   const sheet = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(TOURNAMENT.SHEETS.PLAYERS);
   const id = String(discordUserId || "").trim(), names = [discordName, discordDisplayName]
     .map((value) => String(value || "").trim().replace(/^@/, "").toLowerCase()).filter(Boolean);
-  return tournamentRowsForActive_(sheet).find((row) => {
+  return tournamentRowsFor_(sheet, tournamentId || tournamentActiveId_()).find((row) => {
     const rowId = String(row["Discord User ID"] || "").trim(), rowName = String(row.Discord || "").trim().replace(/^@/, "").toLowerCase();
     return (id && rowId === id) || (rowName && names.includes(rowName));
   }) || null;
@@ -1940,9 +1962,11 @@ function tournamentMatchForUser_(discordUserId, discordName, discordDisplayName)
 
 function tournamentHandleAction_(payload) {
   const action = String(payload.action || "");
-  if (action === "register") return tournamentRegister_(payload);
+  if (action === "register") return tournamentLocked_(() => tournamentRegister_(payload));
+  if (action === "register_event") return tournamentLocked_(() => tournamentRegisterEvent_(payload));
   if (action === "checkin") return tournamentCheckIn_(payload);
   if (action === "unregister") return tournamentUnregister_(payload);
+  if (action === "my_event") return tournamentMyEvent_(payload);
   if (action === "my_registration") return tournamentMyRegistration_(payload);
   if (action === "role_sync") return tournamentRoleSync_();
   if (action === "set_role") return tournamentSetRole_(payload);
@@ -1998,14 +2022,61 @@ function tournamentAssertCountryAllowed_(tournament, country) {
   }
 }
 
-// Open for new sign-ups: the Registration Status switch applies to the active tournament only.
+// Over, under way or already drawn: nobody signs up or withdraws by themselves any more.
+function tournamentStarted_(row) {
+  return ["complete", "completed", "archived", "live", "in progress"].includes(String(row.Status || "").toLowerCase());
+}
+
+// "Open Registration" opens a tournament that is not the active one, so all NK qualifiers can be open together.
+function tournamentOpenedByColumn_(row) {
+  return tournamentBool_(row["Open Registration"]) && !tournamentStarted_(row) && !row["Official Bracket Generated At"];
+}
+
+// Open for new sign-ups: ticked "Open Registration", or the active tournament with Registration Status on Open.
 function tournamentRegistrationOpen_(row) {
   try {
+    if (tournamentOpenedByColumn_(row)) return true;
     if (String(row["Tournament ID"] || "") !== tournamentActiveId_()) return false;
-    if (["complete", "completed", "archived", "live", "in progress"].includes(String(row.Status || "").toLowerCase())) return false;
+    if (tournamentStarted_(row)) return false;
     return String(tournamentConfig_()["Registration Status"] || "Closed").toLowerCase() === "open";
   } catch (error) {
     return false;
+  }
+}
+
+// The tournament a request is about: the one it names (website), else the active one (Discord commands).
+function tournamentRequested_(payload) {
+  const requested = String(payload.tournament_id || "").trim();
+  if (!requested || requested === tournamentActiveId_()) return tournamentActive_();
+  const tournament = tournamentById_(requested);
+  if (!tournament || tournamentHidden_(tournament)) throw Error("Registration for this tournament is not open.");
+  return tournament;
+}
+
+function tournamentAssertRegistrationOpen_(tournament, named) {
+  if (tournamentOpenedByColumn_(tournament)) return;
+  if (String(tournament["Tournament ID"] || "") !== tournamentActiveId_()) throw Error("Registration for this tournament is not open.");
+  if (String(tournamentConfig_()["Registration Status"] || "Closed").toLowerCase() === "open") return;
+  if (!named) {
+    const others = tournamentRows_(SpreadsheetApp.getActiveSpreadsheet().getSheetByName(TOURNAMENT.SHEETS.TOURNAMENTS))
+      .filter((row) => tournamentOpenedByColumn_(row) && !tournamentHidden_(row));
+    if (others.length) throw Error("Registration for " + tournament["Tournament Name"] + " is closed. You can register on https://geonederland.gg for: "
+      + others.map((row) => row["Tournament Name"]).join(", ") + ".");
+  }
+  throw Error("Tournament registration is closed.");
+}
+
+// Two people signing up in the same second would otherwise get the same row. Only for actions that add rows: check-in
+// changes one existing row, and must not wait in line when everybody checks in at once.
+function tournamentLocked_(fn) {
+  const lock = typeof LockService === "undefined" ? null : LockService.getScriptLock();
+  if (lock && !lock.tryLock(20000)) throw Error("Busy, please try again.");
+  try {
+    const result = fn();
+    if (lock) SpreadsheetApp.flush();
+    return result;
+  } finally {
+    if (lock) lock.releaseLock();
   }
 }
 
@@ -2029,17 +2100,15 @@ function tournamentPlayerPublic_(row, created) {
 }
 
 function tournamentRegister_(payload) {
-  const config = tournamentConfig_(), tournament = tournamentActive_();
-  if (String(config["Registration Status"] || "Closed").toLowerCase() !== "open") throw Error("Tournament registration is closed.");
-  // The website names the tournament it shows; refuse if that is not the active one, so nobody lands in the wrong event.
-  const requested = String(payload.tournament_id || "").trim();
-  if (requested && requested !== String(tournament["Tournament ID"] || "")) throw Error("Registration for this tournament is not open.");
+  // The website names the tournament it shows, so nobody lands in the wrong event.
+  const config = tournamentConfig_(), tournament = tournamentRequested_(payload), id = String(tournament["Tournament ID"]);
+  tournamentAssertRegistrationOpen_(tournament, Boolean(String(payload.tournament_id || "").trim()));
   const identity = tournamentRegistrationIdentity_(payload), player = String(payload.player || "").trim();
   const country = String(payload.country || "").trim().toUpperCase(), geoId = tournamentGeoGuessrUserId_(payload.geoguessr_profile);
   if (player.length < 2 || player.length > 40) throw Error("Player name must contain 2 to 40 characters.");
   tournamentAssertCountryAllowed_(tournament, country);
   const province = tournamentProvince_(payload.province, country);
-  const sheet = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(TOURNAMENT.SHEETS.PLAYERS), rows = tournamentRowsForActive_(sheet);
+  const sheet = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(TOURNAMENT.SHEETS.PLAYERS), rows = tournamentRowsFor_(sheet, id);
   const own = rows.find((row) => String(row["Discord User ID"] || "") === identity.discordId);
   const conflict = rows.find((row) => String(row["Discord User ID"] || "") !== identity.discordId && (
     String(row["GeoGuessr User ID"] || "").toLowerCase() === geoId.toLowerCase() || String(row.Player || "").toLowerCase() === player.toLowerCase()
@@ -2054,12 +2123,13 @@ function tournamentRegister_(payload) {
   // The website always sends province ("" = represent the country); a Discord /register keeps the one already chosen.
   const keptProvince = province !== undefined ? province : (country === "NL" && own && own.Province) || "";
   const now = new Date(), values = [own ? own.Seed : "", player, geoId, identity.discordName, identity.discordId, country,
-    "Registered", false, own && own["Registered At"] || now, "", now, own && own.Notes || "", tournamentActiveId_(), keptProvince];
+    "Registered", false, own && own["Registered At"] || now, "", now, own && own.Notes || "", id, keptProvince];
   const rowNumber = own ? own.__row : tournamentNextRow_(sheet);
   sheet.getRange(rowNumber, 1, 1, TOURNAMENT.HEADERS.PLAYERS.length).setValues([values]);
-  tournamentRefreshBracketSize_(tournament["Tournament ID"], "registered");
-  tournamentLog_(identity.discordId, own ? "registration_updated" : "registered", "", player + " · " + country + (keptProvince ? " · " + keptProvince : ""));
-  return tournamentWithRole_(tournamentPlayerPublic_(Object.assign({__row: rowNumber}, Object.fromEntries(TOURNAMENT.HEADERS.PLAYERS.map((header, index) => [header, values[index]]))), !own));
+  tournamentForgetReads_();
+  tournamentRefreshBracketSize_(id, "registered");
+  tournamentLog_(identity.discordId, own ? "registration_updated" : "registered", "", player + " · " + country + (keptProvince ? " · " + keptProvince : ""), id);
+  return tournamentWithRole_(tournament, tournamentPlayerPublic_(Object.assign({__row: rowNumber}, Object.fromEntries(TOURNAMENT.HEADERS.PLAYERS.map((header, index) => [header, values[index]]))), !own));
 }
 
 function tournamentCheckIn_(payload) {
@@ -2079,40 +2149,171 @@ function tournamentCheckIn_(payload) {
   return tournamentPlayerPublic_(row, false);
 }
 
-// The website names the tournament it shows; refuse anything that is not the active one.
-function tournamentAssertRequestedIsActive_(payload) {
-  const requested = String(payload.tournament_id || "").trim();
-  if (requested && requested !== tournamentActiveId_()) throw Error("Registration for this tournament is not open.");
+// For the website: the logged-in player's own registration in one tournament, matched on Discord ID only.
+function tournamentMyRegistration_(payload) {
+  return tournamentOwnRegistration_(tournamentRequested_(payload), tournamentRegistrationIdentity_(payload));
 }
 
-// For the website: the logged-in player's own registration in the active tournament, matched on Discord ID only.
-function tournamentMyRegistration_(payload) {
-  tournamentAssertRequestedIsActive_(payload);
-  const identity = tournamentRegistrationIdentity_(payload);
+function tournamentOwnRegistration_(tournament, identity) {
   const sheet = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(TOURNAMENT.SHEETS.PLAYERS);
-  const row = tournamentRowsForActive_(sheet).find((candidate) => String(candidate["Discord User ID"] || "").trim() === identity.discordId);
+  const row = tournamentRowsFor_(sheet, tournament["Tournament ID"]).find((candidate) => String(candidate["Discord User ID"] || "").trim() === identity.discordId);
   return row ? tournamentPlayerPublic_(row, false) : null;
 }
 
 function tournamentUnregister_(payload) {
-  tournamentAssertRequestedIsActive_(payload);
-  const identity = tournamentRegistrationIdentity_(payload), row = tournamentPlayerByDiscord_(identity.discordId, identity.discordName, payload.discord_display_name);
+  const tournament = tournamentRequested_(payload), id = String(tournament["Tournament ID"]);
+  if (id !== tournamentActiveId_() && (tournamentStarted_(tournament) || tournament["Official Bracket Generated At"])) throw Error("Registration for this tournament is not open.");
+  const identity = tournamentRegistrationIdentity_(payload), row = tournamentPlayerByDiscord_(identity.discordId, identity.discordName, payload.discord_display_name, id);
   if (!row || String(row.Status) === "Withdrawn") throw Error("You are not registered.");
+  tournamentWithdrawRow_(row);
+  tournamentRefreshBracketSize_(id, "registered");
+  tournamentLog_(identity.discordId, "withdrawn", "", row.Player, id);
+  return tournamentWithRole_(tournament, tournamentPlayerPublic_(row, false));
+}
+
+function tournamentWithdrawRow_(row, note) {
   const sheet = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(TOURNAMENT.SHEETS.PLAYERS), now = new Date();
   sheet.getRange(row.__row, 7, 1, 5).setValues([["Withdrawn", false, row["Registered At"] || now, "", now]]);
+  if (note) sheet.getRange(row.__row, TOURNAMENT.HEADERS.PLAYERS.indexOf("Notes") + 1).setValue([row.Notes, note].filter(Boolean).join(" · "));
   row.Status = "Withdrawn"; row["Checked In"] = false;
-  tournamentRefreshBracketSize_(tournamentActiveId_(), "registered");
-  tournamentLog_(identity.discordId, "withdrawn", "", row.Player);
-  return tournamentWithRole_(tournamentPlayerPublic_(row, false));
+  tournamentForgetReads_();
+}
+
+// ---- One form for all qualifiers of an event -----------------------------------------------------------------
+
+function tournamentEventRows_(event) {
+  const key = tournamentEventKey_(event);
+  if (!key) throw Error("Unknown event.");
+  return tournamentRows_(SpreadsheetApp.getActiveSpreadsheet().getSheetByName(TOURNAMENT.SHEETS.TOURNAMENTS))
+    .filter((row) => tournamentEventKey_(row.Event) === key && !tournamentHidden_(row));
+}
+
+// For the website: every tournament of the event with the logged-in player's own registration.
+function tournamentMyEvent_(payload) {
+  const identity = tournamentRegistrationIdentity_(payload);
+  return tournamentReadOnly_(() => tournamentEventRows_(payload.event).map((row) => ({
+    tournament_id: String(row["Tournament ID"]), event_phase: tournamentEventKey_(row["Event Phase"]),
+    registration_open: tournamentRegistrationOpen_(row), registration: tournamentOwnRegistration_(row, identity),
+  })));
+}
+
+// Registers one player for several tournaments of the event. Each one stands on its own: a full qualifier does not
+// block the others, and the answer says per tournament what happened.
+function tournamentRegisterEvent_(payload) {
+  const allowed = tournamentEventRows_(payload.event).map((row) => String(row["Tournament ID"]));
+  const ids = [...new Set((Array.isArray(payload.tournament_ids) ? payload.tournament_ids : []).map(String))];
+  if (!ids.length || ids.length > 10 || ids.some((id) => !allowed.includes(id))) throw Error("Unknown tournament for this event.");
+  return tournamentReadOnly_(() => ids.map((id) => {
+    try {
+      return {tournament_id: id, ok: true, data: tournamentRegister_(Object.assign({}, payload, {tournament_id: id}))};
+    } catch (error) {
+      return {tournament_id: id, ok: false, error: String(error.message || error)};
+    }
+  }));
+}
+
+// ---- Moving players through an event ---------------------------------------------------------------------------
+
+// Every five minutes: players with a direct place leave the later qualifiers (freeing their spot), and tournaments
+// with "Auto-fill Entries" get the players from their "Entry From" list as soon as those places are decided.
+// Hidden tournaments, tournaments that already have matches, and players who withdrew or were disqualified, are left alone.
+function tournamentEventAutomation_() {
+  const ss = SpreadsheetApp.getActiveSpreadsheet(), result = {released: 0, filled: 0};
+  const tournaments = tournamentRows_(ss.getSheetByName(TOURNAMENT.SHEETS.TOURNAMENTS));
+  if (!tournaments.some((row) => tournamentEventKey_(row.Event) && !tournamentHidden_(row))) return result;
+  tournamentLocked_(() => tournamentReadOnly_(() => tournaments.forEach((tournament) => {
+    const id = String(tournament["Tournament ID"] || ""), event = tournamentEventKey_(tournament.Event);
+    const fill = tournamentBool_(tournament["Auto-fill Entries"]) && String(tournament["Entry From"] || "").trim();
+    if (!event || tournamentHidden_(tournament) || tournamentStarted_(tournament) || (!fill && Number(tournament["Event Qualifies"] || 0) < 1)) return;
+    if (tournamentRowsFor_(ss.getSheetByName(TOURNAMENT.SHEETS.MATCHES), id).length) return;
+    try {
+      const released = tournamentReleaseQualified_(tournament, event), filled = fill ? tournamentFillEntries_(tournament) : 0;
+      result.released += released; result.filled += filled;
+      if (released || filled) tournamentRefreshBracketSize_(id, "registered");
+    } catch (error) {
+      tournamentLogOnce_("event_automation_error", String(error.message || error), id);
+    }
+  })));
+  return result;
+}
+
+function tournamentSamePlayer_(row, entry) {
+  const discord = String(row["Discord User ID"] || "").trim(), geo = String(row["GeoGuessr User ID"] || "").toLowerCase();
+  return Boolean((entry.discordId && discord === entry.discordId) || (entry.geoId && geo === entry.geoId));
+}
+
+function tournamentReleaseQualified_(tournament, event) {
+  if (Number(tournament["Event Qualifies"] || 0) < 1) return 0;
+  const id = String(tournament["Tournament ID"]), qualified = tournamentEventQualifiers_(event, id);
+  if (!qualified.length) return 0;
+  let released = 0;
+  tournamentPlayersFor_(id, false).forEach((row) => {
+    const place = qualified.find((entry) => tournamentSamePlayer_(row, entry));
+    if (!place) return;
+    tournamentWithdrawRow_(row, "Geplaatst via " + place.tournament);
+    tournamentLog_("automation", "qualified_elsewhere", "", row.Player + " · " + place.tournament, id);
+    released++;
+  });
+  return released;
+}
+
+function tournamentFillEntries_(tournament) {
+  const id = String(tournament["Tournament ID"]), sheet = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(TOURNAMENT.SHEETS.PLAYERS);
+  const headers = TOURNAMENT.HEADERS.PLAYERS, all = tournamentRows_(sheet), present = all.filter((row) => String(row["Tournament ID"]) === id);
+  const qualified = Number(tournament["Event Qualifies"] || 0) > 0 ? tournamentEventQualifiers_(tournamentEventKey_(tournament.Event), id) : [];
+  const maximum = Number(tournament["Maximum Players"] || 32), now = new Date(), added = [];
+  let count = present.filter((row) => !["Withdrawn", "Disqualified"].includes(String(row.Status))).length;
+  tournamentEntryList_(tournament).forEach((entry) => {
+    // An invitation is only an ID: take the details from the player's most recent registration, if there is one.
+    const source = entry.row || all.filter((row) => tournamentSamePlayer_(row, entry)).pop();
+    if (!source) {
+      tournamentLogOnce_("entry_unknown", "Add this invited player by hand: " + (entry.discordId || entry.geoId), id);
+      return;
+    }
+    const person = {discordId: String(source["Discord User ID"] || "").trim(), geoId: String(source["GeoGuessr User ID"] || "").toLowerCase()};
+    const listed = present.concat(added);
+    if (listed.some((row) => tournamentSamePlayer_(row, person))) return;
+    if (qualified.some((place) => tournamentSamePlayer_(source, place))) return;
+    const name = String(source.Player || "");
+    if (listed.some((row) => String(row.Player || "").toLowerCase() === name.toLowerCase())) {
+      tournamentLogOnce_("entry_name_conflict", "Add this player by hand, the name is already used: " + name, id);
+      return;
+    }
+    if (count >= maximum) {
+      tournamentLogOnce_("entry_full", "No room for " + name + ": raise Maximum Players.", id);
+      return;
+    }
+    const row = {
+      Seed: "", Player: name, "GeoGuessr User ID": source["GeoGuessr User ID"] || "", Discord: source.Discord || "",
+      "Discord User ID": source["Discord User ID"] || "", Country: source.Country || "", Status: "Registered", "Checked In": false,
+      "Registered At": now, "Checked In At": "", "Updated At": now, Notes: "Automatisch geplaatst", "Tournament ID": id, Province: source.Province || "",
+    };
+    added.push(row);
+    count++;
+  });
+  if (added.length) {
+    sheet.getRange(tournamentNextRow_(sheet), 1, added.length, headers.length).setValues(added.map((row) => headers.map((header) => row[header])));
+    tournamentForgetReads_();
+    added.forEach((row) => tournamentLog_("automation", "entry_filled", "", row.Player, id));
+  }
+  return added.length;
+}
+
+// The automation runs every five minutes: write the same message to the log only once.
+function tournamentLogOnce_(action, details, tournamentId) {
+  const sheet = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(TOURNAMENT.SHEETS.LOG);
+  if (tournamentRows_(sheet).some((row) => String(row.Action) === action && String(row.Details) === details && String(row["Tournament ID"]) === tournamentId)) return;
+  tournamentLog_("automation", action, "", details, tournamentId);
+  tournamentForgetReads_();
 }
 
 // ---- Discord role per tournament -------------------------------------------------------------------------
 // The bot creates a role named after the active tournament, stores its ID in "Discord Role ID" and keeps it on
 // every registered (or checked-in) player. Hidden practice runs get no role.
 
-// Adds the active tournament's role ID to a register/unregister result, so the bot and website can act at once.
-function tournamentWithRole_(result) {
-  const tournament = tournamentActive_();
+// Adds the tournament's role ID to a register/unregister result, so the bot and website can act at once. A
+// qualifier that is not active yet has no role; the bot makes it, for every registered player, once it is.
+function tournamentWithRole_(tournament, result) {
   const role = tournamentIsHidden_(tournament) ? "" : String(tournament["Discord Role ID"] || "").trim();
   return Object.assign({}, result, {discord_role_id: role});
 }

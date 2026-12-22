@@ -72,8 +72,8 @@ column of the `Tournaments` tab: leave it empty for the Benelux default (NL, BE,
 LU), enter `ALL` for an international tournament, or list country codes such as
 `NL, BE, DE`. The website sign-up page (`/inschrijven.html` on geonederland.gg)
 uses the same `register` action with Discord login; it also sends
-`tournament_id`, and the web app refuses it when that is not the active
-tournament. The public index reports `allowed_countries` and `registration_open`
+`tournament_id`, and the web app refuses it when registration for that tournament
+is not open. The public index reports `allowed_countries` and `registration_open`
 so the website only shows the form while registration is actually open.
 
 Players from the Netherlands can choose a province to represent on the website
@@ -146,12 +146,12 @@ the stored link when they need to spectate the match.
 `Event`, `Event Phase` and `Event Qualifies` link tournaments to a multi-stage
 event such as the NK. Example for the first NK 2027 qualifier: `Event` =
 `nk-2027`, `Event Phase` = `oq1` (the phase ID from `content/nk-2027.json` on
-the website) and `Event Qualifies` = `4`. The website then shows this tournament
+the website) and `Event Qualifies` = `3`. The website then shows this tournament
 on the NK hub automatically. Once its final has a winner, the top
 `Event Qualifies` players count as qualified: they can no longer register for
 or check in to another tournament of the same event (matched on Discord user ID
 or GeoGuessr user ID). Players who registered elsewhere before qualifying are
-not removed automatically, but their check-in is refused. This block applies
+set to `Withdrawn` there within five minutes, which frees their spot. This applies
 only to tournaments that are qualifiers themselves (`Event Qualifies` of 1 or
 more), so qualified players can still enter later phases such as the group
 stage.
@@ -161,6 +161,26 @@ tournaments as `tournament-id:from-to` and invitations as a bare Discord or
 GeoGuessr user ID, separated by commas. Leave it empty for open registration.
 Places are taken as they are: a player who has since qualified elsewhere is not
 replaced by the next player ("unique entries, no replacement").
+
+`Open Registration` (checkbox) opens sign-up for a tournament that is not the
+active one, so all qualifiers can be open together on the website. It closes by
+itself once the official bracket exists or the status is Live or Complete.
+Untick it to close earlier. Discord commands (`/register`, `/checkin` …) still
+work on the active tournament only: switch the active tournament before each
+qualifier. The Discord role is made for each tournament once it is active.
+
+`Auto-fill Entries` (checkbox) adds the players from `Entry From` to
+`Tournament Players` as `Registered`, within five minutes after those places are
+decided. It copies name, IDs, country and province. Not added: players who
+already have a row there (also when withdrawn), who qualified directly in the
+meantime, or whose name is already used by someone else. An invitation (a bare
+ID) is added when that player registered for any tournament before; otherwise add
+the row by hand. The `Tournament Log` says who is missing. Seeds stay empty, and
+nothing changes while the tournament is Hidden or once it has matches. If a confirmed result is
+corrected afterwards, check the next stage by hand.
+
+With `Event Qualifies` = `3` the bracket always gets a third-place match, and
+places from 3 down only count once it has been played.
 
 ## Formats
 
@@ -189,12 +209,16 @@ refuses the other formats.
 
 | Tournament | Type | Event Phase | Event Qualifies | Other |
 | --- | --- | --- | --- | --- |
-| Open Qualifier 1–4 | Single Elimination | `oq1`–`oq4` | 4 | |
+| Open Qualifier 1–4 | Single Elimination | `oq1`–`oq4` | 3 | `Open Registration` ticked |
 | ROCvA-F | Single Elimination | `rocvaf` | 0 | |
-| Last Chance Qualifier | Single Elimination | `lcq` | 1 | `Entry From`: places `5-8` of each open qualifier, plus the two ROCvA-F players as user IDs |
-| Group stage | Round Robin | `groups` | 0 | `Groups` = 4, `Entry From`: places `1-4` of each open qualifier, `1` of the LCQ and the invitations |
+| Last Chance Qualifier | Single Elimination | `lcq` | 4 | `Auto-fill Entries` ticked, `Maximum Players` = 32, `Entry From`: places `4-8` of each open qualifier, plus the two ROCvA-F players as user IDs |
+| Group stage | Round Robin | `groups` | 0 | `Groups` = 4, `Maximum Players` = 20, `Auto-fill Entries` ticked, `Entry From`: places `1-3` of each open qualifier, `1-4` of the LCQ and the four invitations as user IDs |
 | Knockout stage | Double Elimination | `knockout` | 0 | `Advance Count` = 4, `Entry From`: group-stage places `5-12` (all runners-up and thirds) |
 | Quarterfinals | Single Elimination | `quarterfinals` | 0 | `Entry From`: group-stage places `1-4` and knockout places `1-4` |
+
+Run **Set up / repair Admin sheet** once after this version is deployed: it adds
+the new columns. For the LCQ, for example, `Entry From` is
+`nk27-oq1:4-8, nk27-oq2:4-8, nk27-oq3:4-8, nk27-oq4:4-8` followed by the IDs.
 
 Every row uses `Event` = `nk-2027`. The ROCvA-F players are listed by user ID
 because only eligible players may take those places.
