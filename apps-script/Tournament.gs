@@ -2423,6 +2423,10 @@ function tournamentSubmitResult_(match, discordUserId, url, discordName, discord
   tournamentRequireParticipant_(match, discordUserId, discordName, discordDisplayName);
   const value = String(url || "").trim();
   if (!/^https:\/\/(www\.)?geoguessr\.com\//i.test(value)) throw Error("Enter a valid GeoGuessr result link.");
+  // The party or invite link says nothing about who won; the replay check needs the page of the finished duel.
+  if (/^https:\/\/(www\.)?geoguessr\.com\/([a-z]{2}(-[a-z]{2})?\/)?(party|join|user|me|maps)(\/|$|\?)/i.test(value)) {
+    throw Error("This is not a result page. Open the finished duel and copy its link: https://www.geoguessr.com/duels/.../summary");
+  }
   const gamesSheet = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(TOURNAMENT.SHEETS.GAMES);
   const existing = tournamentRowsForActive_(gamesSheet).filter((row) => String(row["Match ID"]) === String(match["Match ID"]));
   const gameNumber = existing.length + 1;

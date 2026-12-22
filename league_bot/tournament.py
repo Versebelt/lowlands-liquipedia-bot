@@ -124,6 +124,16 @@ def tournament_match_embed(
         ),
         inline=False,
     )
+    embed.add_field(
+        name="Uitslag",
+        value=(
+            "Stuur na elke game de link van de uitslagpagina in (`geoguessr.com/duels/.../summary`). "
+            "Eén speler per game is genoeg. De organisatie bevestigt daarna de winnaar.\n"
+            "*After every game, submit the link of the result page. One player per game is enough. "
+            "The organisers then confirm the winner.*"
+        ),
+        inline=False,
+    )
     if highlighted:
         permission = "Released by admin" if match.get("admin_released") else "Waiting for admin start permission"
         embed.add_field(name="Featured broadcast match", value=permission, inline=False)
