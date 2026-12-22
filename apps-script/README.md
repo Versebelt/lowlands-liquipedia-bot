@@ -176,7 +176,7 @@ already have a row there (also when withdrawn), who qualified directly in the
 meantime, or whose name is already used by someone else. An invitation (a bare
 ID) is added when that player registered for any tournament before; otherwise add
 the row by hand. The `Tournament Log` says who is missing. Seeds stay empty, and
-nothing changes once the tournament has matches. If a confirmed result is
+nothing changes while the tournament is Hidden or once it has matches. If a confirmed result is
 corrected afterwards, check the next stage by hand.
 
 With `Event Qualifies` = `3` the bracket always gets a third-place match, and

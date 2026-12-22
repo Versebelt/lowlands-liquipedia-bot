@@ -173,6 +173,18 @@ test("a stage that already has matches is never changed, and other tournaments a
   env.automation();
   assert.equal(env.rows("PLAYERS", "nk27-lcq").length, 0);
   assert.deepEqual(names(env.rows("PLAYERS", "oo")), ["P1"]);
+  // Prepared but still Hidden: no work, no lock, nothing public, and no sign-ups even with the box ticked.
+  const hidden = load({tournaments: TOURNAMENTS.map((row) => row.Event ? {...row, Visibility: "Hidden"} : row), registration: "Open",
+    players: EIGHT.map((name) => person(name, "nk27-oq1")), matches: bracket("nk27-oq1", "P3")});
+  hidden.automation();
+  assert.equal(hidden.locks.taken, 0);
+  assert.equal(hidden.rows("PLAYERS").length, 8);
+  assert.deepEqual([...hidden.context.doGet({parameter: {secret: "x", action: "public_index"}}).tournaments].map((t) => t.id), ["oo"]);
+  assert.equal(hidden.post({action: "register", tournament_id: "nk27-oq2", ...form}).ok, false);
+  assert.equal(hidden.post({action: "register", ...form}).ok, true);
+  // Check-in never waits for the sign-up lock.
+  hidden.locks.free = false;
+  assert.doesNotMatch(String(hidden.post({action: "checkin"}).error), /Busy/);
   const plain = load({tournaments: [TOURNAMENTS[0]], players: [person("P1", "oo")]});
   plain.automation();
   assert.equal(plain.locks.taken, 0);

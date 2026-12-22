@@ -1964,8 +1964,8 @@ function tournamentHandleAction_(payload) {
   const action = String(payload.action || "");
   if (action === "register") return tournamentLocked_(() => tournamentRegister_(payload));
   if (action === "register_event") return tournamentLocked_(() => tournamentRegisterEvent_(payload));
-  if (action === "checkin") return tournamentLocked_(() => tournamentCheckIn_(payload));
-  if (action === "unregister") return tournamentLocked_(() => tournamentUnregister_(payload));
+  if (action === "checkin") return tournamentCheckIn_(payload);
+  if (action === "unregister") return tournamentUnregister_(payload);
   if (action === "my_event") return tournamentMyEvent_(payload);
   if (action === "my_registration") return tournamentMyRegistration_(payload);
   if (action === "role_sync") return tournamentRoleSync_();
@@ -2066,7 +2066,8 @@ function tournamentAssertRegistrationOpen_(tournament, named) {
   throw Error("Tournament registration is closed.");
 }
 
-// Two people signing up in the same second would otherwise get the same row.
+// Two people signing up in the same second would otherwise get the same row. Only for actions that add rows: check-in
+// changes one existing row, and must not wait in line when everybody checks in at once.
 function tournamentLocked_(fn) {
   const lock = typeof LockService === "undefined" ? null : LockService.getScriptLock();
   if (lock && !lock.tryLock(20000)) throw Error("Busy, please try again.");
@@ -2215,15 +2216,15 @@ function tournamentRegisterEvent_(payload) {
 
 // Every five minutes: players with a direct place leave the later qualifiers (freeing their spot), and tournaments
 // with "Auto-fill Entries" get the players from their "Entry From" list as soon as those places are decided.
-// Tournaments that already have matches, and players who withdrew or were disqualified, are left alone.
+// Hidden tournaments, tournaments that already have matches, and players who withdrew or were disqualified, are left alone.
 function tournamentEventAutomation_() {
   const ss = SpreadsheetApp.getActiveSpreadsheet(), result = {released: 0, filled: 0};
   const tournaments = tournamentRows_(ss.getSheetByName(TOURNAMENT.SHEETS.TOURNAMENTS));
-  if (!tournaments.some((row) => tournamentEventKey_(row.Event))) return result;
+  if (!tournaments.some((row) => tournamentEventKey_(row.Event) && !tournamentHidden_(row))) return result;
   tournamentLocked_(() => tournamentReadOnly_(() => tournaments.forEach((tournament) => {
     const id = String(tournament["Tournament ID"] || ""), event = tournamentEventKey_(tournament.Event);
     const fill = tournamentBool_(tournament["Auto-fill Entries"]) && String(tournament["Entry From"] || "").trim();
-    if (!event || tournamentStarted_(tournament) || (!fill && Number(tournament["Event Qualifies"] || 0) < 1)) return;
+    if (!event || tournamentHidden_(tournament) || tournamentStarted_(tournament) || (!fill && Number(tournament["Event Qualifies"] || 0) < 1)) return;
     if (tournamentRowsFor_(ss.getSheetByName(TOURNAMENT.SHEETS.MATCHES), id).length) return;
     try {
       const released = tournamentReleaseQualified_(tournament, event), filled = fill ? tournamentFillEntries_(tournament) : 0;
