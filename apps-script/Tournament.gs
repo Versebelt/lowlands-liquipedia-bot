@@ -1323,15 +1323,52 @@ function tournamentBuildRoundRobin_(tournament, players) {
   return {rows, bracketSize: players.length, playerCount: players.length};
 }
 
-// Group tables: match wins first, then map difference, then maps won. Ties
-// beyond that keep draw order and are settled by the organisers.
+// Group tables: match wins first, then the head-to-head result, then map
+// difference over the whole group. Ties beyond that keep draw order and are
+// settled by the organisers.
 function tournamentGroupStandings_(matches) {
+  return tournamentGroupTables_(matches).map((group) => {
+    const rows = Object.values(group.rows);
+    return {name: group.name, standings: tournamentSplitTies_(rows, (row) => row.wins)
+      .flatMap((tied) => tournamentSettleTie_(tied, group.matches))};
+  });
+}
+
+// Orders players with equal match wins. Only their matches against each other
+// count first (wins, then map difference); whoever is still tied goes through
+// the same steps again. Map difference over the whole group comes last.
+function tournamentSettleTie_(rows, matches) {
+  if (rows.length < 2) return rows;
+  const names = rows.map((row) => row.player);
+  const mutual = matches.filter((match) => names.includes(String(match.player1 || "")) && names.includes(String(match.player2 || "")));
+  const table = (tournamentGroupTables_(mutual)[0] || {rows: {}}).rows;
+  const difference = (row) => row ? row.maps_won - row.maps_lost : 0;
+  const steps = [
+    (row) => table[row.player] ? table[row.player].wins : 0,
+    (row) => difference(table[row.player]),
+    difference,
+  ];
+  for (const step of steps) {
+    const parts = tournamentSplitTies_(rows, step);
+    if (parts.length > 1) return parts.flatMap((part) => tournamentSettleTie_(part, matches));
+  }
+  return rows;
+}
+
+// Splits rows into sets with an equal value, highest value first.
+function tournamentSplitTies_(rows, valueOf) {
+  const values = Array.from(new Set(rows.map(valueOf))).sort((a, b) => b - a);
+  return values.map((value) => rows.filter((row) => valueOf(row) === value));
+}
+
+function tournamentGroupTables_(matches) {
   const groups = [];
   (matches || []).forEach((match) => {
     const name = String(match.round || "");
     if (!/^Group /.test(name)) return;
     let group = groups.find((item) => item.name === name);
-    if (!group) groups.push(group = {name, rows: {}});
+    if (!group) groups.push(group = {name, rows: {}, matches: []});
+    group.matches.push(match);
     const players = [String(match.player1 || ""), String(match.player2 || "")];
     players.forEach((player) => {
       if (!group.rows[player]) group.rows[player] = {player, played: 0, wins: 0, losses: 0, maps_won: 0, maps_lost: 0};
@@ -1345,8 +1382,7 @@ function tournamentGroupStandings_(matches) {
       row.played++; row[field]++; row.maps_won += won; row.maps_lost += lost;
     });
   });
-  return groups.map((group) => ({name: group.name, standings: Object.values(group.rows).sort((a, b) =>
-    b.wins - a.wins || (b.maps_won - b.maps_lost) - (a.maps_won - a.maps_lost) || b.maps_won - a.maps_won)}));
+  return groups;
 }
 
 // Final order of a finished double-elimination or group bracket; empty while

@@ -159,6 +159,33 @@ test("group stage: 20 players in 4 round-robin groups of 5", () => {
   assert.equal(placements.length, 20);
 });
 
+test("group ties go to the head-to-head result before map difference", () => {
+  const context = load();
+  const order = (results) => Array.from(context.tournamentGroupStandings_(results.map(([player1, player2, winner, series_score]) => (
+    {round: "Group A", player1, player2, winner, series_score}
+  )))[0].standings, (row) => row.player).join("");
+  // A and B both win three; A has the better map difference, but B beat A.
+  assert.equal(order([
+    ["A", "B", "B", "1-2"], ["A", "C", "A", "2-0"], ["A", "D", "A", "2-0"], ["A", "E", "A", "2-0"],
+    ["B", "C", "C", "0-2"], ["B", "D", "B", "2-1"], ["B", "E", "B", "2-1"],
+    ["C", "D", "D", "0-2"], ["C", "E", "C", "2-0"], ["D", "E", "E", "0-2"],
+  ]), "BACED"); // D and E both win once, and E beat D.
+  // A, B and C beat each other in a circle: map difference in those matches
+  // decides (B +1, A 0, C -1), although C has the best total.
+  assert.equal(order([
+    ["A", "B", "A", "2-1"], ["B", "C", "B", "2-0"], ["A", "C", "C", "1-2"],
+    ["A", "D", "A", "2-1"], ["B", "D", "B", "2-1"], ["C", "D", "C", "2-0"],
+  ]), "BACD");
+  // The circle is fully level, so the whole group counts. That puts C first;
+  // A and B are level again and A beat B.
+  assert.equal(order([
+    ["B", "A", "A", "1-2"], ["B", "C", "B", "2-1"], ["C", "A", "C", "2-1"],
+    ["B", "D", "B", "2-1"], ["A", "D", "A", "2-1"], ["C", "D", "C", "2-0"],
+  ]), "CABD");
+  // Nothing played yet keeps the draw order.
+  assert.equal(order([["A", "B", "", ""], ["A", "C", "", ""], ["B", "C", "", ""]]), "ABC");
+});
+
 test("single elimination still builds the same bracket", () => {
   const context = load();
   const {rows, bracketSize} = context.tournamentBuildBracket_({"Tournament ID": "oq", Type: "Single Elimination"}, seededPlayers(6), "checked-in");
