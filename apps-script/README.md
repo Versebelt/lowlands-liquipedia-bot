@@ -196,9 +196,13 @@ The `Type` column chooses the bracket format:
 - `Round Robin`: `Groups` groups in which everyone plays everyone once. Seeds are
   spread snake-wise (seeds 1 to 4 each head a different group). Match IDs are
   `<id>-GA-S1-M1` (group A, matchday 1). Standings: match wins, then the
-  head-to-head result, then map difference; remaining ties are for the
-  organisers to settle. With three or more tied players only their matches
+  head-to-head result, then map difference. With three or more tied players only their matches
   against each other count first: wins, then map difference.
+  A tie that is still open and decides who advances gets tiebreak matches
+  automatically once the group is finished: every tied player meets every other
+  once, best of 1 (`<id>-GA-T1-M1`), and another round (`T2`) follows if they
+  stay level. Which places matter comes from `Entry From` of the next phases.
+  Confirm these results like any other match; until then nobody advances.
 
 Results work the same in every format: confirm the winner and score, and the
 winner (and in double elimination the loser) moves to the next match

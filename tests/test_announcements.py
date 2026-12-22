@@ -43,6 +43,15 @@ class AnnouncementTests(unittest.TestCase):
         again, _ = announcements(state, after, NOW)
         self.assertEqual(again, [], "every moment only once")
 
+    def test_new_tiebreak_is_announced_once(self):
+        before = [match("g-GA-S1-M1", "Anna", "Bas", round="Group A", status="Live")]
+        state = baseline(before, NOW)
+        after = before + [match("g-GA-T1-M1", "Anna", "Bas", round="Group A", best_of=1, status="Waiting for players")]
+        messages, state = announcements(state, after, NOW, kinds=RESULTS_ONLY)
+        self.assertEqual(messages, ["**Tiebreak in Group A:** Anna vs Bas (best of 1)."])
+        self.assertEqual(announcements(state, after, NOW)[0], [])
+        self.assertEqual(announcements(baseline(after, NOW), after, NOW)[0], [])
+
     def test_results_only_skips_reminders_and_schedule_updates_for_good(self):
         scheduled = NOW + timedelta(minutes=40)
         before = [
