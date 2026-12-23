@@ -2580,7 +2580,9 @@ function tournamentSubmitResult_(match, discordUserId, url, discordName, discord
   const existing = tournamentRowsForActive_(gamesSheet).filter((row) => String(row["Match ID"]) === String(match["Match ID"]));
   const gameNumber = existing.length + 1;
   if (existing.some((row) => String(row["Result URL"]) === value)) throw Error("This result link has already been submitted.");
-  const mode = ["Moving", "No Move", "NMPZ"][Math.min(gameNumber - 1, 2)] || "Tiebreak";
+  // Fixed order from the rulebook; games beyond the series (a replayed game) keep the last mode.
+  const modes = Number(match["Best Of"]) === 5 ? ["Moving", "No Move", "Moving", "No Move", "NMPZ"] : ["Moving", "No Move", "NMPZ"];
+  const mode = modes[Math.min(gameNumber, modes.length) - 1];
   gamesSheet.appendRow([new Date(), match["Match ID"], gameNumber, mode, value, String(discordUserId), "", "", "", "Pending review", "", tournamentActiveId_()]);
   tournamentLog_(discordUserId, "result", match["Match ID"], value);
   return tournamentWriteMatch_(match, {Status: "Pending result"});
