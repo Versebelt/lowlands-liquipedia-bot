@@ -2557,12 +2557,10 @@ function tournamentSetReady_(match, discordUserId, discordName, discordDisplayNa
 
 function tournamentSetParty_(match, discordUserId, url, discordName, discordDisplayName) {
   if (tournamentClosed_(match)) throw Error("This match is already closed.");
-  const player = tournamentRequireParticipant_(match, discordUserId, discordName, discordDisplayName);
-  if (String(player.Player) !== String(match["Player 1"])) {
-    throw Error("Only " + match["Player 1"] + " (the upper/left player) can create the party and submit its link.");
-  }
+  // Only a subscriber can host a party, so either player may do it. The lobby's invite link is /join/<code>.
+  tournamentRequireParticipant_(match, discordUserId, discordName, discordDisplayName);
   const value = String(url || "").trim();
-  if (!/^https:\/\/(www\.)?geoguessr\.com\/(party|game|duels)\//i.test(value)) throw Error("Enter a valid GeoGuessr party link.");
+  if (!/^https:\/\/(www\.)?geoguessr\.com\/([a-z]{2}(-[a-z]{2})?\/)?(party|game|duels|join)\/\S+$/i.test(value)) throw Error("Enter a valid GeoGuessr party link.");
   if (!(tournamentBool_(match["Player 1 Ready"]) && tournamentBool_(match["Player 2 Ready"]))) throw Error("Both players must be ready first.");
   if (tournamentBool_(match.Highlighted) && !tournamentBool_(match["Admin Released"])) throw Error("This highlighted match is waiting for an administrator.");
   tournamentLog_(discordUserId, "party", match["Match ID"], value);
@@ -2574,6 +2572,10 @@ function tournamentSubmitResult_(match, discordUserId, url, discordName, discord
   tournamentRequireParticipant_(match, discordUserId, discordName, discordDisplayName);
   const value = String(url || "").trim();
   if (!/^https:\/\/(www\.)?geoguessr\.com\//i.test(value)) throw Error("Enter a valid GeoGuessr result link.");
+  // The party or invite link says nothing about who won; the replay check needs the page of the finished duel.
+  if (/^https:\/\/(www\.)?geoguessr\.com\/([a-z]{2}(-[a-z]{2})?\/)?(party|join|user|me|maps)(\/|$|\?)/i.test(value)) {
+    throw Error("This is not a result page. Open the finished duel and copy its link: https://www.geoguessr.com/duels/.../summary");
+  }
   const gamesSheet = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(TOURNAMENT.SHEETS.GAMES);
   const existing = tournamentRowsForActive_(gamesSheet).filter((row) => String(row["Match ID"]) === String(match["Match ID"]));
   const gameNumber = existing.length + 1;

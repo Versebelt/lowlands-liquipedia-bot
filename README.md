@@ -222,10 +222,13 @@ single link is shown in the public bracket, Discord bracket, personal match card
 and the dedicated rules commands.
 
 Player 1 is always the upper player in the public bracket and the left player in
-Discord reading order. Player 1 creates the GeoGuessr party and submits its link
-after both players are ready. Player 2 joins through that link. Administrators
-and casters can use the stored party link for spectating. The API rejects party
-links submitted by Player 2; either participant may still submit a result link.
+Discord reading order. Only a player with a GeoGuessr subscription can
+host a party: Player 1 by default, otherwise Player 2. The host submits the party (or `/join/`) link
+after both players are ready. The opponent joins through that link. Administrators
+and casters can use the stored party link for spectating. Either
+participant may submit the party link and result links; the latest party link counts.
+A result link is the page of one finished duel (`/duels/<id>/summary`); party, invite and
+profile links are refused there. One link per game, from either player.
 
 ### Tournament announcements
 

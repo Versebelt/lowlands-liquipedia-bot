@@ -385,6 +385,9 @@ class TournamentUrlModal(discord.ui.Modal):
 
     def __init__(self, match_id: str, action: str, title: str) -> None:
         super().__init__(title=title)
+        if action == "result":
+            self.url.label = "Uitslagpagina van de game / Result page"
+            self.url.placeholder = "https://www.geoguessr.com/duels/.../summary"
         self.match_id = match_id
         self.action = action
 
@@ -448,16 +451,16 @@ class TournamentMatchView(discord.ui.View):
         except TournamentError as exc:
             await interaction.followup.send(str(exc), ephemeral=True)
 
-    @discord.ui.button(label="Partylink insturen (Player 1)", style=discord.ButtonStyle.primary, emoji="🎮")
+    @discord.ui.button(label="Partylink insturen", style=discord.ButtonStyle.primary, emoji="🎮")
     async def party(self, interaction: discord.Interaction, _: discord.ui.Button) -> None:
         await interaction.response.send_modal(
             TournamentUrlModal(str(self.match.get("match_id") or ""), "party", "GeoGuessr-partylink insturen")
         )
 
-    @discord.ui.button(label="Submit result", style=discord.ButtonStyle.secondary, emoji="🏁")
+    @discord.ui.button(label="Uitslag insturen", style=discord.ButtonStyle.secondary, emoji="🏁")
     async def result(self, interaction: discord.Interaction, _: discord.ui.Button) -> None:
         await interaction.response.send_modal(
-            TournamentUrlModal(str(self.match.get("match_id") or ""), "result", "Submit GeoGuessr result")
+            TournamentUrlModal(str(self.match.get("match_id") or ""), "result", "GeoGuessr-uitslag insturen")
         )
 
 
