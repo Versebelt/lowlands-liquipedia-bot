@@ -166,3 +166,22 @@ test("a result link must be the page of a finished duel, not the party link", ()
   assert.equal(games.values.length, before + 1);
   assert.throws(() => result("111", "https://www.geoguessr.com/duels/abc-1/summary"), /already been submitted/);
 });
+
+test("submitted games get the mode of the rulebook order for Bo3 and Bo5", () => {
+  const modes = (bestOf, count) => {
+    const {context, sheets, H} = load();
+    const matches = sheets[H.SHEETS.MATCHES], games = sheets[H.SHEETS.GAMES];
+    matches.values[1][H.HEADERS.MATCHES.indexOf("Status")] = "Live";
+    matches.values[1][H.HEADERS.MATCHES.indexOf("Best Of")] = bestOf;
+    sheets[H.SHEETS.PLAYERS].values[1][H.HEADERS.PLAYERS.indexOf("Discord User ID")] = "111";
+    for (let game = 1; game <= count; game++) {
+      context.tournamentHandleAction_({action: "result", match_id: "cup-R1-M1", discord_user_id: "111", url: "https://www.geoguessr.com/duels/abc-" + game + "/summary"});
+    }
+    return games.values.slice(1).map((row) => row[H.HEADERS.GAMES.indexOf("Mode")]);
+  };
+  assert.deepEqual(modes(5, 5), ["Moving", "No Move", "Moving", "No Move", "NMPZ"]);
+  assert.deepEqual(modes("5", 6).slice(4), ["NMPZ", "NMPZ"]);
+  assert.deepEqual(modes(3, 3), ["Moving", "No Move", "NMPZ"]);
+  assert.deepEqual(modes("", 3), ["Moving", "No Move", "NMPZ"]);
+  assert.deepEqual(modes(1, 1), ["Moving"]);
+});
