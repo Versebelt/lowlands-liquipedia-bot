@@ -294,7 +294,7 @@ const oq1Players = [
 const lcq = {"Tournament ID": "lcq", "Tournament Name": "Last Chance Qualifier", Event: "nk-2027", "Event Qualifies": 1, "Entry From": "oq1:5-8, 777, inviteGeoId"};
 
 test("Entry From admits only the listed places and invitations", () => {
-  const context = load({tournaments: [{"Tournament ID": "oq1", "Tournament Name": "OQ1", Event: "nk-2027", "Event Qualifies": 4}, lcq], players: oq1Players, matches: oq1Matches});
+  const context = load({tournaments: [{"Tournament ID": "oq1", "Tournament Name": "OQ1", Event: "nk-2027", "Event Qualifies": 4, "Results Approved": true}, lcq], players: oq1Players, matches: oq1Matches});
   // Places 5-8 of OQ1 are the first-round losers: Cor, Dirk, Gijs and Hans.
   assert.doesNotThrow(() => context.tournamentAssertEntryAllowed_(lcq, "555", ""));
   assert.doesNotThrow(() => context.tournamentAssertEntryAllowed_(lcq, "", "DIRKGEOID1"));
@@ -307,7 +307,7 @@ test("Entry From admits only the listed places and invitations", () => {
 
 test("only qualifiers block players who already have a place", () => {
   const tournaments = [
-    {"Tournament ID": "oq1", "Tournament Name": "OQ1", Event: "nk-2027", "Event Qualifies": 4},
+    {"Tournament ID": "oq1", "Tournament Name": "OQ1", Event: "nk-2027", "Event Qualifies": 4, "Results Approved": true},
     {"Tournament ID": "groups", "Tournament Name": "Groepsfase", Event: "nk-2027", "Event Qualifies": 0},
   ];
   const context = load({tournaments: [...tournaments, lcq], players: oq1Players, matches: oq1Matches});
