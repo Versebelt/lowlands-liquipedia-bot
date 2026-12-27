@@ -20,6 +20,7 @@ function onOpen() {
     .addItem("Generate official bracket — checked-in", "generateTournamentBracket")
     .addItem("Add third-place match to active bracket", "addTournamentThirdPlaceMatch")
     .addItem("Run bracket automation now", "runTournamentBracketAutomation")
+    .addItem("Process submitted results now", "processTournamentResults")
     .addItem("Sync Public bracket", "syncTournamentPublicSpreadsheet")
     .addSeparator()
     .addItem("Set Discord API secret", "setTournamentApiSecret")
@@ -1695,8 +1696,6 @@ function doGet(e) {
     // GeoNederland broadcast app: the public detail plus GeoGuessr user IDs, so the broadcast can put the right
     // players on the right side. Still behind the shared secret; never shown on the website.
     if (action === "broadcast_tournament") return tournamentJson_(tournamentReadOnly_(() => ({ok: true, tournament: tournamentWebsiteDetail_(e.parameter.tournament_id, true), geoguessr_ids: tournamentBroadcastIds_(e.parameter.tournament_id)})));
-    // Result links players submitted through Discord, for the automatic result check. No Discord or party data.
-    if (action === "broadcast_results") return tournamentJson_(tournamentReadOnly_(() => ({ok: true, results: tournamentBroadcastResults_(e.parameter.tournament_id)})));
     throw Error("Unknown action: " + action);
   } catch (error) {
     return tournamentJson_({ok: false, error: String(error.message || error)});
@@ -2066,6 +2065,7 @@ function runTournamentBracketAutomation(e) {
   } catch (error) {
     tournamentLog_("automation", "event_automation_error", "", String(error.message || error));
   }
+  tournamentAutoResults_();
   tournamentRows_(tournamentsSheet).forEach((tournament) => {
     const id = String(tournament["Tournament ID"] || "");
     // Also catches results that were typed into the sheet.
@@ -2587,6 +2587,12 @@ function tournamentSubmitResult_(match, discordUserId, url, discordName, discord
   const mode = modes[Math.min(gameNumber, modes.length) - 1];
   gamesSheet.appendRow([new Date(), match["Match ID"], gameNumber, mode, value, String(discordUserId), "", "", "", "Pending review", "", tournamentActiveId_()]);
   tournamentLog_(discordUserId, "result", match["Match ID"], value);
+  // Read the finished duel right away. Anything unexpected: keep the link for the 5-minute check or a person.
+  try {
+    if (tournamentLocked_(() => tournamentAutoResult_(match["Match ID"]))) return tournamentPublicMatch_(tournamentFindMatch_(match["Match ID"]));
+  } catch (error) {
+    tournamentLog_("automatic result", "auto_result_error", match["Match ID"], String(error.message || error).slice(0, 300));
+  }
   return tournamentWriteMatch_(match, {Status: "Pending result"});
 }
 
@@ -2638,13 +2644,6 @@ function tournamentResolve_(match, actor, winner, score) {
 /* ========================================================================== */
 
 const TOURNAMENT_BROADCAST_ACTOR = "GeoNederland broadcast";
-
-function tournamentBroadcastResults_(tournamentId) {
-  const sheet = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(TOURNAMENT.SHEETS.GAMES);
-  return tournamentRowsFor_(sheet, tournamentId)
-    .filter((row) => String(row.Status) === "Pending review" && String(row["Result URL"] || "").trim())
-    .map((row) => ({match_id: String(row["Match ID"] || ""), game: Number(row.Game || 0), url: String(row["Result URL"]).trim()}));
-}
 
 function tournamentBroadcastIds_(tournamentId) {
   const sheet = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(TOURNAMENT.SHEETS.PLAYERS);
@@ -2759,3 +2758,127 @@ function tournamentLog_(actor, action, matchId, details, tournamentId) {
   if (sheet) sheet.appendRow([new Date(), String(actor || ""), action, matchId || "", details || "", tournamentId || tournamentActiveId_()]);
 }
 
+/* ========================================================================== */
+/* Automatic results: read the duels behind submitted links                    */
+/* A guest session of GeoGuessr is enough to read a finished duel; no account   */
+/* or personal login is used. The session stays in the script properties.       */
+/* ========================================================================== */
+
+const TOURNAMENT_AUTO_ACTOR = "automatic result";
+const TOURNAMENT_GUEST_PROPERTY = "GEOGUESSR_GUEST_SESSION";
+
+function tournamentGuestSession_(renew) {
+  const store = PropertiesService.getScriptProperties(), saved = store.getProperty(TOURNAMENT_GUEST_PROPERTY);
+  if (saved && !renew) return saved;
+  const response = UrlFetchApp.fetch("https://www.geoguessr.com/api/v4/guest-users", {
+    method: "post", contentType: "application/json", payload: JSON.stringify({nick: "GeoNederland results"}), muteHttpExceptions: true,
+  });
+  const headers = response.getAllHeaders(), name = Object.keys(headers).find((key) => key.toLowerCase() === "set-cookie");
+  const found = [].concat(name ? headers[name] : []).join("\n").match(/_geoguessr_guest=([^;,\s]+)/);
+  if (response.getResponseCode() >= 300 || !found) throw Error("GeoGuessr gave no guest session (" + response.getResponseCode() + ").");
+  store.setProperty(TOURNAMENT_GUEST_PROPERTY, found[1]);
+  return found[1];
+}
+
+function tournamentFetchDuel_(id) {
+  const get = (renew) => UrlFetchApp.fetch("https://game-server.geoguessr.com/api/duels/" + id, {
+    headers: {Cookie: "_geoguessr_guest=" + tournamentGuestSession_(renew), Accept: "application/json"}, followRedirects: false, muteHttpExceptions: true,
+  });
+  let response = get(false);
+  if ([401, 403].includes(response.getResponseCode())) response = get(true);
+  if (response.getResponseCode() !== 200) throw Error("GeoGuessr answered " + response.getResponseCode() + " for a duel.");
+  return JSON.parse(response.getContentText());
+}
+
+function tournamentDuelId_(url) {
+  const found = String(url || "").match(/\/duels\/([0-9a-f]{24}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})(?:[/?#]|$)/i);
+  return found ? found[1].toLowerCase() : "";
+}
+
+/** One duel seen from player 1 and player 2: {problem}, {waiting: true} or the result. */
+function tournamentDuelResult_(duel, id1, id2, startAt) {
+  if (duel.status !== "Finished") return {waiting: true};
+  const teams = duel.teams || [], same = (a, b) => String(a || "").toLowerCase() === String(b || "").toLowerCase();
+  if (teams.length !== 2 || teams.some((team) => (team.players || []).length !== 1)) return {problem: "not a 1v1 duel"};
+  const one = teams.find((team) => same(team.players[0].playerId, id1)), two = teams.find((team) => same(team.players[0].playerId, id2));
+  if (!one || !two || one === two) return {problem: "duel between other players"};
+  const start = Date.parse(((duel.rounds || [])[0] || {}).startTime || "");
+  if (startAt && start < startAt - 3600000) return {problem: "duel from before the tournament"};
+  const move = (duel.options || {}).movementOptions || duel.movementOptions || {}, result = duel.result || {};
+  const winningTeam = result.isDraw ? null : teams.find((team) => team.id === result.winningTeamId);
+  if (!result.isDraw && !winningTeam) return {problem: "duel without a winner"};
+  const scores = (team) => (team.players[0].guesses || []).map((guess) => Number(guess.score || 0));
+  const average = (team) => { const list = scores(team); return list.length ? Math.round(list.reduce((sum, value) => sum + value, 0) / list.length) : 0; };
+  const fives = (team) => scores(team).filter((value) => value === 5000).length;
+  return {
+    winner: winningTeam ? (winningTeam === one ? 1 : 2) : 0, hp1: Math.max(0, Number(one.health || 0)), hp2: Math.max(0, Number(two.health || 0)),
+    mode: !move.forbidMoving ? "Moving" : (move.forbidRotating || move.forbidZooming ? "NMPZ" : "No Move"),
+    notes: Number(duel.currentRoundNumber || (duel.rounds || []).length) + " rondes · gem. " + average(one) + "–" + average(two) + " · 5K " + fives(one) + "–" + fives(two),
+  };
+}
+
+/**
+ * Reads the waiting links of one match, fills in the game rows and moves the winner on once the series is decided.
+ * True when the match row is up to date; false when something still waits (for GeoGuessr or for a person).
+ * Never decides a forfeit, and leaves highlighted matches to the broadcast.
+ */
+function tournamentAutoResult_(matchId) {
+  const match = tournamentFindMatch_(matchId), sheet = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(TOURNAMENT.SHEETS.GAMES);
+  const rows = tournamentRowsForActive_(sheet).filter((row) => String(row["Match ID"]) === String(match["Match ID"]));
+  const waiting = (row) => String(row.Status) === "Pending review" && !/^Check:/.test(String(row.Notes || ""));
+  if (!rows.some(waiting)) return false;
+  const names = [String(match["Player 1"]), String(match["Player 2"])], ids = tournamentBroadcastIds_(tournamentActiveId_());
+  if (!ids[names[0]] || !ids[names[1]]) throw Error("GeoGuessr ID missing for " + names.filter((name) => !ids[name]).join(" and ") + ".");
+  const startValue = tournamentActive_()["Start At"], startAt = startValue ? new Date(startValue).getTime() : 0, seen = {};
+  rows.filter((row) => /^Confirmed/.test(String(row.Status))).forEach((row) => { seen[tournamentDuelId_(row["Result URL"])] = true; });
+  const write = (row, changes) => Object.keys(changes).forEach((header) => {
+    sheet.getRange(row.__row, TOURNAMENT.HEADERS.GAMES.indexOf(header) + 1).setValue(changes[header]);
+    row[header] = changes[header];
+  });
+  let open = false;
+  rows.filter(waiting).forEach((row) => {
+    const id = tournamentDuelId_(row["Result URL"]);
+    if (!id) return write(row, {Notes: "Check: not a duel link"});
+    if (seen[id]) return write(row, {Status: "Duplicate"});
+    const duel = tournamentDuelResult_(tournamentFetchDuel_(id), ids[names[0]], ids[names[1]], startAt);
+    if (duel.waiting) { open = true; return; }
+    if (duel.problem) return write(row, {Notes: "Check: " + duel.problem});
+    seen[id] = true;
+    write(row, {Mode: duel.mode, "Player 1 Score": duel.hp1, "Player 2 Score": duel.hp2, Winner: duel.winner ? names[duel.winner - 1] : "", Status: "Confirmed (automatic)", Notes: duel.notes});
+    tournamentLog_(TOURNAMENT_AUTO_ACTOR, "game", match["Match ID"], duel.winner ? names[duel.winner - 1] : "draw");
+  });
+  if (tournamentClosed_(match) || tournamentBool_(match.Highlighted)) return false;
+  const wins = names.map((name) => rows.filter((row) => /^Confirmed/.test(String(row.Status)) && String(row.Winner) === name).length);
+  const need = Math.floor(Number(match["Best Of"] || 3) / 2) + 1, score = wins.join("-");
+  if (wins[0] >= need && wins[1] >= need) throw Error("Both players have " + need + " wins; please check the links.");
+  if (Math.max(wins[0], wins[1]) >= need) {
+    tournamentLog_(TOURNAMENT_AUTO_ACTOR, "resolve", match["Match ID"], names[wins[0] > wins[1] ? 0 : 1] + " " + score);
+    tournamentResolve_(match, TOURNAMENT_AUTO_ACTOR, names[wins[0] > wins[1] ? 0 : 1], score);
+    return true;
+  }
+  if (open || rows.some((row) => String(row.Status) === "Pending review")) return false;
+  tournamentWriteMatch_(match, {"Series Score": score, Status: "Live"});
+  return true;
+}
+
+/** Everything that still waits in the active tournament: every 5 minutes and from the menu. */
+function tournamentAutoResults_() {
+  const sheet = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(TOURNAMENT.SHEETS.GAMES), started = Date.now();
+  const ids = tournamentRowsForActive_(sheet).filter((row) => String(row.Status) === "Pending review" && !/^Check:/.test(String(row.Notes || "")))
+    .map((row) => String(row["Match ID"])).filter((id, index, list) => list.indexOf(id) === index);
+  let done = 0;
+  ids.forEach((id) => {
+    if (Date.now() - started > 180000) return;
+    try {
+      if (tournamentLocked_(() => tournamentAutoResult_(id))) done++;
+    } catch (error) {
+      tournamentLog_(TOURNAMENT_AUTO_ACTOR, "auto_result_error", id, String(error.message || error).slice(0, 300));
+    }
+  });
+  return {matches: ids.length, done};
+}
+
+function processTournamentResults() {
+  const result = tournamentAutoResults_();
+  SpreadsheetApp.getActiveSpreadsheet().toast(result.matches + " match(es) checked, " + result.done + " updated. See Tournament Games for the scores.", "GeoNederland Tournament", 8);
+}
