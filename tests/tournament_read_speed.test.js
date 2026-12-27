@@ -102,3 +102,14 @@ test("generated match rows fill every Matches column, Expected At included", () 
   assert.equal(row.length, H.HEADERS.MATCHES.length);
   assert.equal(row[H.HEADERS.MATCHES.indexOf("Expected At")], "");
 });
+
+test("broadcast_results gives only submitted links that wait for review, without Discord data", () => {
+  const {context, H} = load();
+  const games = context.SpreadsheetApp.getActiveSpreadsheet().getSheetByName(H.SHEETS.GAMES);
+  const add = (row) => games.values.push(H.HEADERS.GAMES.map((header) => row[header] ?? ""));
+  add({"Match ID": "t2-R1-M1", Game: 1, "Result URL": "https://www.geoguessr.com/duels/a/summary", "Submitted By": "123", Status: "Pending review", "Tournament ID": "t2"});
+  add({"Match ID": "t2-R1-M1", Game: 2, "Result URL": "https://www.geoguessr.com/duels/b/summary", Status: "Confirmed (broadcast)", "Tournament ID": "t2"});
+  add({"Match ID": "t1-R1-M1", Game: 1, "Result URL": "https://www.geoguessr.com/duels/c/summary", Status: "Pending review", "Tournament ID": "t1"});
+  assert.deepEqual(plain(get(context, {action: "broadcast_results", tournament_id: "t2"})),
+    {ok: true, results: [{match_id: "t2-R1-M1", game: 1, url: "https://www.geoguessr.com/duels/a/summary"}]});
+});

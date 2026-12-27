@@ -1695,6 +1695,8 @@ function doGet(e) {
     // GeoNederland broadcast app: the public detail plus GeoGuessr user IDs, so the broadcast can put the right
     // players on the right side. Still behind the shared secret; never shown on the website.
     if (action === "broadcast_tournament") return tournamentJson_(tournamentReadOnly_(() => ({ok: true, tournament: tournamentWebsiteDetail_(e.parameter.tournament_id, true), geoguessr_ids: tournamentBroadcastIds_(e.parameter.tournament_id)})));
+    // Result links players submitted through Discord, for the automatic result check. No Discord or party data.
+    if (action === "broadcast_results") return tournamentJson_(tournamentReadOnly_(() => ({ok: true, results: tournamentBroadcastResults_(e.parameter.tournament_id)})));
     throw Error("Unknown action: " + action);
   } catch (error) {
     return tournamentJson_({ok: false, error: String(error.message || error)});
@@ -2636,6 +2638,13 @@ function tournamentResolve_(match, actor, winner, score) {
 /* ========================================================================== */
 
 const TOURNAMENT_BROADCAST_ACTOR = "GeoNederland broadcast";
+
+function tournamentBroadcastResults_(tournamentId) {
+  const sheet = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(TOURNAMENT.SHEETS.GAMES);
+  return tournamentRowsFor_(sheet, tournamentId)
+    .filter((row) => String(row.Status) === "Pending review" && String(row["Result URL"] || "").trim())
+    .map((row) => ({match_id: String(row["Match ID"] || ""), game: Number(row.Game || 0), url: String(row["Result URL"]).trim()}));
+}
 
 function tournamentBroadcastIds_(tournamentId) {
   const sheet = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(TOURNAMENT.SHEETS.PLAYERS);
