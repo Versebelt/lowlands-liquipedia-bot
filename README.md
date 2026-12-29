@@ -198,7 +198,10 @@ Player commands:
 - `/inschrijven`, `/register`, `!inschrijven` or `!register`: tournament registration.
 - `/inchecken`, `/checkin`, `!inchecken` or `!checkin`: confirm attendance.
 - `/uitschrijven`, `/unregister`, `!uitschrijven` or `!unregister`: withdraw while preserving the audit trail.
-- `/mijnwedstrijd`, `/mymatch`, `!mijnwedstrijd` or `!mymatch`: readiness, presets, party and result submission.
+- `/mijnwedstrijd` or `/mymatch`: what to do now, readiness, presets (right away), party and result submission. In the
+  server `!mymatch` only points to the slash command; in the bot's DMs it opens the same private card.
+- The bot updates open cards by itself (Discord allows 15 minutes) and sends a DM when a match opens after the start,
+  the opponent is ready, the party link is in, or a result is processed. Hidden practice runs send no DMs.
 - `/schema`, `/bracket`, `!schema` or `!bracket`: current public bracket summary.
 - `/reglement`, `/rules`, `!reglement` or `!rules`: open the regulations for the active tournament.
 

@@ -26,7 +26,7 @@ function load(match = {}) {
   vm.runInContext(source, context);
   const H = vm.runInContext("TOURNAMENT", context), duels = {}, calls = {guest: 0, duel: 0}, store = {};
   const sheets = {
-    [H.SHEETS.PLAYERS]: sheet(H.SHEETS.PLAYERS, H.HEADERS.PLAYERS, [["BURG·Y", A], ["Bas", B], ["Cor", C]].map(([Player, id]) => ({Player, "GeoGuessr User ID": id, "Discord User ID": Player, "Tournament ID": "cup"}))),
+    [H.SHEETS.PLAYERS]: sheet(H.SHEETS.PLAYERS, H.HEADERS.PLAYERS, [["BURG·Y", A], ["Bas", B], ["Cor", C]].map(([Player, id]) => ({Player, "GeoGuessr User ID": id, "Discord User ID": {Bas: "222222", Cor: "333333"}[Player] || "111111", Discord: Player, "Tournament ID": "cup"}))),
     [H.SHEETS.MATCHES]: sheet(H.SHEETS.MATCHES, H.HEADERS.MATCHES, [
       {"Match ID": "cup-R1-M1", "Player 1": "BURG·Y", "Player 2": "Bas", "Best Of": 3, Status: "Live", "Series Score": "0-0", "Party URL": "x", "Next Match ID": "cup-R2-M1", "Next Slot": 2, "Tournament ID": "cup", ...match},
       {"Match ID": "cup-R2-M1", "Player 1": "Cor", "Player 2": "TBD", "Best Of": 3, Status: "Waiting for opponent", "Tournament ID": "cup"},
@@ -37,6 +37,7 @@ function load(match = {}) {
   context.tournamentActiveId_ = () => "cup";
   context.tournamentActive_ = () => ({"Tournament ID": "cup", "Public Spreadsheet ID": "", "Start At": "2026-12-27T12:00:00Z"});
   context.tournamentTryTiebreaks_ = () => {};
+  context.tournamentIsHidden_ = () => Boolean(context.hidden);
   context.PropertiesService = {getScriptProperties: () => ({getProperty: (key) => store[key] ?? null, setProperty: (key, value) => { store[key] = value; }})};
   const reply = (code, body, headers = {}) => ({getResponseCode: () => code, getContentText: () => JSON.stringify(body), getAllHeaders: () => headers});
   context.UrlFetchApp = {fetch: (url, options) => {
@@ -56,7 +57,7 @@ function load(match = {}) {
       result: {isDraw: !winner, winningTeamId: winner ? "t" + winner : null}};
     return "https://www.geoguessr.com/duels/" + id + "/summary?round=1";
   };
-  const submit = (url) => context.tournamentHandleAction_({action: "result", match_id: "cup-R1-M1", discord_user_id: "Bas", url});
+  const submit = (url) => context.tournamentHandleAction_({action: "result", match_id: "cup-R1-M1", discord_user_id: "222222", url});
   return {context, H, duels, calls, duel, submit, games: sheets[H.SHEETS.GAMES], matches: sheets[H.SHEETS.MATCHES], log: sheets[H.SHEETS.LOG]};
 }
 
@@ -124,4 +125,18 @@ test("a highlighted or closed match gets its game scores but is not changed", ()
     assert.deepEqual(t.matches.row(1), before);
     assert.equal(t.matches.row(2)["Player 2"], "TBD");
   }
+});
+
+test("the player hears what happened to the link, and whom the bot may tell", () => {
+  const t = load(), url = t.duel(A), first = t.submit(url);
+  assert.deepEqual([first.you, first.opponent_discord_user_id, first.submission.status, first.submission.winner, first.submission.mode], [2, "111111", "Confirmed (automatic)", "BURG·Y", "Moving"]);
+  assert.equal(t.submit(url.replace("?round=1", "")).submission.status, "Duplicate");
+  assert.equal(t.submit(t.duel(A, {players: [A, C]})).submission.problem, "duel between other players");
+  t.context.hidden = true;
+  assert.equal(t.context.tournamentMatchForUser_("222222").opponent_discord_user_id, "", "a hidden practice run messages nobody");
+});
+
+test("a replay link counts just like the summary", () => {
+  const t = load();
+  assert.equal(t.submit(t.duel(A).replace("/summary", "/replay")).series_score, "1-0");
 });

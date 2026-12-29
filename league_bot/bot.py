@@ -9,6 +9,7 @@ import logging
 import math
 import os
 import secrets
+import time
 import discord
 from aiohttp import ClientSession, ClientTimeout, web
 from discord import app_commands
@@ -23,6 +24,7 @@ from .announcements import (
     is_hidden,
     results_text,
 )
+from .match_help import CLOSED, opened_matches, opened_text, opponent_text, show_presets, submission_text
 from .sheets import DEFAULT_SPREADSHEET_ID, PublicSheet, SheetError, display_number
 from .roles import SYNC_SECONDS as ROLE_SYNC_SECONDS, apply_registration_role, sync_tournament_roles
 from .tournament import (
@@ -43,7 +45,17 @@ ORANGE = 0xE75325
 YELLOW = 0xEFAC1F
 CHARCOAL = 0x111111
 LINK_PREFIX = "LLBOT_LINK_V1:"
-DM_COMMANDS = {"unregister", "uitschrijven", "checkin", "inchecken"}
+DM_COMMANDS = {"unregister", "uitschrijven", "checkin", "inchecken", "mymatch", "mijnwedstrijd"}
+USE_SLASH = (
+    "Gebruik **`/mymatch`** met een schuine streep: typ `/`, kies **mymatch** en druk op Enter. Alleen jij ziet dan het antwoord, met je presets en knoppen.\n"
+    "*Please use `/mymatch` with a slash. Only you will see the reply, with your presets and buttons.*"
+)
+# Discord lets the bot change a private reply for 15 minutes.
+CARD_SECONDS = 14 * 60
+NO_MATCH = (
+    "Je hebt nu geen wedstrijd. Ben je nog in het toernooi, dan krijg je een DM zodra je volgende wedstrijd klaarstaat.\n"
+    "*You have no active match. Still in the tournament? You will get a DM as soon as your next match is open.*"
+)
 # The Lowlands League is off-season: its commands are hidden until LOWLANDS_LEAGUE_ENABLED=true is set on Render.
 LEAGUE_ENABLED = os.environ.get("LOWLANDS_LEAGUE_ENABLED", "").strip().lower() in {"1", "true", "yes", "on"}
 LEAGUE_COMMANDS = {
@@ -261,6 +273,11 @@ class LowlandsClient(discord.Client):
         self.sheet = PublicSheet(os.environ.get("LOWLANDS_SPREADSHEET_ID", DEFAULT_SPREADSHEET_ID))
         self.tournament = TournamentApi.from_env()
         self.guild_id = int(required_env("DISCORD_GUILD_ID"))
+        self.links: tuple[str, str] = ("", "")  # bracket and rules, for the match card
+        # Open private match cards: (match ID, user ID) -> (message, match as shown, opened at).
+        self.cards: dict[tuple[str, int], tuple[object, dict, float]] = {}
+        self.changed: dict[str, float] = {}  # match ID -> when a player last changed it through the bot
+        self.told: set[tuple[str, str, str]] = set()
 
     async def setup_hook(self) -> None:
         guild = discord.Object(id=self.guild_id)
@@ -272,6 +289,76 @@ class LowlandsClient(discord.Client):
         self.loop.create_task(self.keep_render_awake())
         self.loop.create_task(self.announce_tournament())
         self.loop.create_task(self.keep_tournament_roles())
+
+    def use_links(self, config: dict) -> None:
+        self.links = (str(config.get("Public Bracket URL") or ""), str(config.get("Rules URL") or ""))
+
+    def remember_card(self, user_id: int, match: dict, message: object) -> None:
+        if message is not None:
+            self.cards[(str(match.get("match_id") or ""), user_id)] = (message, dict(match), time.monotonic())
+
+    async def refresh_cards(self, match: dict, *, polled: bool = False) -> None:
+        """Show a change right away in every open /mymatch of this match, without anyone typing it again."""
+        if polled and time.monotonic() - self.changed.get(str(match.get("match_id")), -60) < 30:
+            return  # the poll may have started before this click and still hold the old state
+        for key, (message, shown, opened) in list(self.cards.items()):
+            if time.monotonic() - opened > CARD_SECONDS:
+                self.cards.pop(key, None)
+                continue
+            if key[0] != str(match.get("match_id") or ""):
+                continue
+            # Keep the side of the player who opened the card; the update can come from the other player or the sheet.
+            fresh = {**shown, **{k: v for k, v in match.items() if k not in PERSONAL}}
+            if fresh == shown:
+                continue
+            try:
+                await message.edit(**match_card(fresh))
+                if self.cards.get(key, (None,))[0] is message:
+                    self.cards[key] = (message, fresh, opened)
+            except (discord.HTTPException, OSError, TimeoutError):
+                self.cards.pop(key, None)
+
+    async def send_dm(self, user_id: object, text: str) -> bool:
+        """Best effort: a player with closed DMs still has /mymatch."""
+        if not text or not str(user_id or "").isdigit():
+            return False
+        try:
+            user = self.get_user(int(user_id)) or await self.fetch_user(int(user_id))
+            await user.send(text, allowed_mentions=discord.AllowedMentions.none())
+            return True
+        except (discord.HTTPException, OSError, TimeoutError):
+            logging.info("A tournament DM could not be delivered")
+            return False
+
+    def tell_opponent_soon(self, match: dict, action: str) -> None:
+        """Update open cards and message the other player in the background, so the clicker never waits for it."""
+        self.changed[str(match.get("match_id"))] = time.monotonic()
+
+        async def run() -> None:
+            await self.refresh_cards(match)
+            you = match.get("you")
+            detail = str(match.get("party_url")) if action == "party" else str(match.get("series_score")) if action == "result" else str(you)
+            key = (str(match.get("match_id")), action, detail)
+            text = opponent_text(match, action)
+            if text and key not in self.told:
+                self.told.add(key)
+                await self.send_dm(match.get("opponent_discord_user_id"), text)
+        self.loop.create_task(run())
+
+    async def announce_opened(self, opened: list[dict]) -> None:
+        """DM both players of a match whose opponents just became known."""
+        try:
+            data = await asyncio.to_thread(self.tournament.post, "role_sync")
+        except TournamentError as exc:
+            logging.warning("Match messages: %s", exc)
+            return
+        if data.get("hidden"):
+            return
+        ids = {str(p.get("player") or ""): p.get("discord_user_id") for p in data.get("players") or []}
+        for match in opened:
+            for side in (1, 2):
+                await self.send_dm(ids.get(str(match.get(f"player{side}"))), opened_text(match, side))
+                await asyncio.sleep(1)
 
     def update_role_soon(self, user_id: int, registration: dict) -> None:
         """Give or take the tournament role in the background, so the reply to the player is not delayed."""
@@ -296,11 +383,18 @@ class LowlandsClient(discord.Client):
             return
         await self.wait_until_ready()
         state = None
+        known: set[str] | None = None
         while not self.is_closed():
             try:
                 payload = await asyncio.to_thread(self.tournament.bracket)
                 matches = [match for match in payload.get("matches") or [] if isinstance(match, dict)]
                 now = datetime.now(timezone.utc)
+                self.use_links(payload.get("config") or {})
+                for match in matches:
+                    await self.refresh_cards(match, polled=True)
+                opened, known = opened_matches(known, matches, payload.get("config") or {}, now)
+                if opened and not is_hidden(payload.get("config") or {}):
+                    self.loop.create_task(self.announce_opened(opened))
                 if state is None:
                     # First poll after a (re)start: what already happened is not announced again.
                     state = announcement_baseline(matches, now)
@@ -378,6 +472,12 @@ class LowlandsClient(discord.Client):
 
 
 client = LowlandsClient()
+# Only right for the player who asked; never copied to somebody else's card.
+PERSONAL = {"you", "opponent_discord_user_id", "submission"}
+
+
+def match_card(match: dict) -> dict:
+    return {"embed": tournament_match_embed(match, *client.links), "view": TournamentMatchView(match)}
 
 
 class TournamentUrlModal(discord.ui.Modal):
@@ -403,26 +503,30 @@ class TournamentUrlModal(discord.ui.Modal):
                 discord_display_name=getattr(interaction.user, "display_name", ""),
                 url=str(self.url),
             )
-            await interaction.followup.send(
-                embed=tournament_match_embed(match),
-                view=TournamentMatchView(match),
-                ephemeral=True,
-            )
+            client.tell_opponent_soon(match, self.action)
+            text = submission_text(match) if self.action == "result" else ""
+            message = await interaction.followup.send(text, ephemeral=True, wait=True, **match_card(match))
+            client.remember_card(interaction.user.id, match, message)
         except TournamentError as exc:
             await interaction.followup.send(str(exc), ephemeral=True)
 
 
 class TournamentMatchView(discord.ui.View):
-    def __init__(self, match: dict[str, object], *, private: bool = True) -> None:
-        super().__init__(timeout=900)
+    """Private card only: it carries the preset links."""
+
+    def __init__(self, match: dict[str, object]) -> None:
+        # As long as a tournament day: the buttons used to die after 15 minutes.
+        super().__init__(timeout=12 * 3600)
         self.match = match
-        self.private = private
         blocked = bool(match.get("highlighted")) and not bool(match.get("admin_released"))
         ready = bool(match.get("player1_ready")) and bool(match.get("player2_ready"))
         self.party.disabled = not ready or blocked
         self.result.disabled = not bool(match.get("party_url"))
-        # Preset links are private; a view in a public channel never shows them.
-        if private and ready and not blocked:
+        you = match.get("you")
+        if (you in (1, 2) and match.get(f"player{you}_ready")) or str(match.get("status")) in CLOSED:
+            self.ready.disabled = True
+        # Right away, also before both players are ready, so the host can prepare the party.
+        if show_presets(match):
             for index, preset in enumerate(match.get("presets") or [], start=1):
                 if preset:
                     self.add_item(discord.ui.Button(label=f"Game {index} preset", url=str(preset), emoji="🗺️"))
@@ -439,15 +543,24 @@ class TournamentMatchView(discord.ui.View):
                 discord_name=interaction.user.name,
                 discord_display_name=getattr(interaction.user, "display_name", ""),
             )
-            if self.private:
-                await interaction.edit_original_response(
-                    embed=tournament_match_embed(match), view=TournamentMatchView(match)
-                )
-            else:
-                # Editing a public card would expose the party and preset links.
-                await interaction.followup.send(
-                    embed=tournament_match_embed(match), view=TournamentMatchView(match), ephemeral=True
-                )
+            client.tell_opponent_soon(match, "ready")
+            message = await interaction.edit_original_response(content=None, **match_card(match))
+            client.remember_card(interaction.user.id, match, message)
+        except TournamentError as exc:
+            await interaction.followup.send(str(exc), ephemeral=True)
+
+    @discord.ui.button(label="Vernieuwen", style=discord.ButtonStyle.secondary, emoji="🔄")
+    async def refresh(self, interaction: discord.Interaction, _: discord.ui.Button) -> None:
+        await interaction.response.defer(ephemeral=True)
+        try:
+            match = await asyncio.to_thread(
+                client.tournament.match_for_user, interaction.user.id, interaction.user.name, getattr(interaction.user, "display_name", "")
+            )
+            if not match:
+                await interaction.edit_original_response(content=NO_MATCH, embed=None, view=None)
+                return
+            message = await interaction.edit_original_response(content=None, **match_card(match))
+            client.remember_card(interaction.user.id, match, message)
         except TournamentError as exc:
             await interaction.followup.send(str(exc), ephemeral=True)
 
@@ -1205,22 +1318,15 @@ async def handle_prefix_command(message: discord.Message) -> None:
             if command == "unregister":
                 client.update_role_soon(message.author.id, player)
         elif command == "mymatch":
+            if message.guild is not None:
+                # The long public card filled the channel and could not show the presets.
+                await message.reply(USE_SLASH, mention_author=False, delete_after=60)
+                return
             match = await asyncio.to_thread(client.tournament.match_for_user, message.author.id, message.author.name, message.author.display_name)
             if not match:
-                await message.reply("You do not have an active tournament match.", mention_author=False)
+                await message.reply(NO_MATCH, mention_author=False)
                 return
-            payload = await asyncio.to_thread(client.tournament.bracket)
-            config = payload.get("config") or {}
-            await message.reply(
-                embed=tournament_match_embed(
-                    match,
-                    str(config.get("Public Bracket URL") or ""),
-                    str(config.get("Rules URL") or ""),
-                    private=False,
-                ),
-                view=TournamentMatchView(match, private=False),
-                mention_author=False,
-            )
+            client.remember_card(message.author.id, match, await message.reply(mention_author=False, **match_card(match)))
         elif command == "bracket":
             payload = await asyncio.to_thread(client.tournament.bracket)
             if is_hidden(payload.get("config")):
@@ -1675,17 +1781,12 @@ async def mymatch(interaction: discord.Interaction) -> None:
     try:
         match = await asyncio.to_thread(client.tournament.match_for_user, interaction.user.id, interaction.user.name, getattr(interaction.user, "display_name", ""))
         if not match:
-            await interaction.followup.send("You do not have an active tournament match.", ephemeral=True)
+            await interaction.followup.send(NO_MATCH, ephemeral=True)
             return
-        payload = await asyncio.to_thread(client.tournament.bracket)
-        config = payload.get("config") or {}
-        bracket_url = str(config.get("Public Bracket URL") or "")
-        rules_url = str(config.get("Rules URL") or "")
-        await interaction.followup.send(
-            embed=tournament_match_embed(match, bracket_url, rules_url),
-            view=TournamentMatchView(match),
-            ephemeral=True,
-        )
+        if not any(client.links):
+            client.use_links((await asyncio.to_thread(client.tournament.bracket)).get("config") or {})
+        message = await interaction.followup.send(ephemeral=True, wait=True, **match_card(match))
+        client.remember_card(interaction.user.id, match, message)
     except TournamentError as exc:
         await tournament_failure(interaction, exc)
 

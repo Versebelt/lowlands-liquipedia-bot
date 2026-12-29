@@ -2108,7 +2108,25 @@ function tournamentMatchForUser_(discordUserId, discordName, discordDisplayName)
   if (!player) return null;
   const matches = tournamentRowsForActive_(SpreadsheetApp.getActiveSpreadsheet().getSheetByName(TOURNAMENT.SHEETS.MATCHES));
   const match = matches.find((row) => !["Complete", "Disqualified"].includes(String(row.Status)) && [row["Player 1"], row["Player 2"]].includes(player.Player));
-  return match ? tournamentPublicMatch_(match) : null;
+  return match ? tournamentPlayerMatch_(match, player, tournamentPublicMatch_(match)) : null;
+}
+
+// Only for the Discord bot: which side the player is on and whom to tell about a change. A hidden practice run never
+// gives the opponent's ID, so nobody gets a message about a tournament they cannot see.
+function tournamentPlayerMatch_(match, player, reply) {
+  const you = player.Player === match["Player 1"] ? 1 : 2, name = String(match["Player " + (3 - you)] || "");
+  const sheet = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(TOURNAMENT.SHEETS.PLAYERS);
+  const opponent = tournamentIsHidden_(tournamentActive_()) ? null : tournamentRowsForActive_(sheet).find((row) => String(row.Player) === name);
+  const id = String((opponent || {})["Discord User ID"] || "").trim();
+  return Object.assign(reply, {you, opponent_discord_user_id: /^\d{5,25}$/.test(id) ? id : ""});
+}
+
+// What happened to the link a player just submitted, so the bot can tell them right away.
+function tournamentSubmission_(match, url) {
+  const sheet = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(TOURNAMENT.SHEETS.GAMES), value = String(url || "").trim();
+  const row = tournamentRowsForActive_(sheet).find((item) => String(item["Match ID"]) === String(match["Match ID"]) && String(item["Result URL"]) === value) || {};
+  return {status: String(row.Status || ""), mode: String(row.Mode || ""), winner: String(row.Winner || ""),
+    problem: /^Check:/.test(String(row.Notes || "")) ? String(row.Notes).replace(/^Check:\s*/, "") : ""};
 }
 
 function tournamentHandleAction_(payload) {
@@ -2123,10 +2141,14 @@ function tournamentHandleAction_(payload) {
   if (action === "set_role") return tournamentSetRole_(payload);
   if (action === "expected") return tournamentBroadcastExpected_(payload);
   const match = tournamentFindMatch_(payload.match_id);
-  if (["ready", "party", "result"].includes(action)) tournamentRequireParticipant_(match, payload.discord_user_id, payload.discord_name, payload.discord_display_name);
-  if (action === "ready") return tournamentSetReady_(match, payload.discord_user_id, payload.discord_name, payload.discord_display_name);
-  if (action === "party") return tournamentSetParty_(match, payload.discord_user_id, payload.url, payload.discord_name, payload.discord_display_name);
-  if (action === "result") return tournamentSubmitResult_(match, payload.discord_user_id, payload.url, payload.discord_name, payload.discord_display_name);
+  if (["ready", "party", "result"].includes(action)) {
+    const who = [payload.discord_user_id, payload.discord_name, payload.discord_display_name];
+    const player = tournamentRequireParticipant_(match, ...who);
+    const reply = action === "ready" ? tournamentSetReady_(match, ...who)
+      : (action === "party" ? tournamentSetParty_ : tournamentSubmitResult_)(match, who[0], payload.url, who[1], who[2]);
+    if (action === "result") reply.submission = tournamentSubmission_(match, payload.url);
+    return tournamentPlayerMatch_(match, player, reply);
+  }
   if (action === "release") return tournamentRelease_(match, payload.actor || payload.discord_user_id);
   if (action === "highlight") return tournamentHighlight_(match, payload.actor || payload.discord_user_id, payload.highlighted);
   if (action === "resolve") {
@@ -2477,7 +2499,7 @@ function tournamentRoleSync_() {
   const tournament = tournamentActive_();
   const sheet = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(TOURNAMENT.SHEETS.PLAYERS);
   const players = tournamentRowsForActive_(sheet)
-    .map((row) => ({discord_user_id: String(row["Discord User ID"] || "").trim(), status: String(row.Status || "")}))
+    .map((row) => ({discord_user_id: String(row["Discord User ID"] || "").trim(), player: String(row.Player || ""), status: String(row.Status || "")}))
     .filter((player) => /^\d{5,25}$/.test(player.discord_user_id));
   return {
     tournament_id: String(tournament["Tournament ID"] || ""),
@@ -2576,7 +2598,7 @@ function tournamentSubmitResult_(match, discordUserId, url, discordName, discord
   if (!/^https:\/\/(www\.)?geoguessr\.com\//i.test(value)) throw Error("Enter a valid GeoGuessr result link.");
   // The party or invite link says nothing about who won; the replay check needs the page of the finished duel.
   if (/^https:\/\/(www\.)?geoguessr\.com\/([a-z]{2}(-[a-z]{2})?\/)?(party|join|user|me|maps)(\/|$|\?)/i.test(value)) {
-    throw Error("This is not a result page. Open the finished duel and copy its link: https://www.geoguessr.com/duels/.../summary");
+    throw Error("Dit is geen uitslagpagina. Open het duel in GeoGuessr via My Activities en kopieer die link. / This is not a result page. Open the finished duel (GeoGuessr → My Activities) and copy its link: https://www.geoguessr.com/duels/.../summary");
   }
   const gamesSheet = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(TOURNAMENT.SHEETS.GAMES);
   const existing = tournamentRowsForActive_(gamesSheet).filter((row) => String(row["Match ID"]) === String(match["Match ID"]));
