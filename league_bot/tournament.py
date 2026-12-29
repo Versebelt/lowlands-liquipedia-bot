@@ -11,6 +11,8 @@ from urllib.parse import urlencode
 import discord
 import requests
 
+from .match_help import CLOSED, both, next_step, on_stream, show_presets
+
 
 class TournamentError(RuntimeError):
     """Raised when the tournament web app rejects or cannot serve a request."""
@@ -109,34 +111,34 @@ def tournament_match_embed(
         color=0xF47806 if highlighted else 0x01397A,
         url=bracket_url or None,
     )
+    embed.add_field(name="👉 Nu doen · Next step", value=next_step(match), inline=False)
     ready_one = "Ready" if match.get("player1_ready") else "Not ready"
     ready_two = "Ready" if match.get("player2_ready") else "Not ready"
     embed.add_field(name="Players", value=f"{match.get('player1')}: **{ready_one}**\n{match.get('player2')}: **{ready_two}**", inline=True)
     embed.add_field(name="Series", value=str(match.get("series_score") or "0-0"), inline=True)
     embed.add_field(name="Status", value=str(match.get("status") or "Unknown"), inline=False)
-    embed.add_field(
-        name="Party host",
-        value=(
-            f"**{player_one}** maakt de GeoGuessr-party aan en stuurt de partylink hier in. "
-            f"Geen abonnement? Dan doet **{player_two}** dat. Allebei niet? Meld het bij de organisatie.\n"
-            f"*{player_one} hosts the party and submits the link. No subscription? Then {player_two} does. "
-            "Neither of you? Tell the organisers.*"
-        ),
-        inline=False,
-    )
-    embed.add_field(
-        name="Uitslag",
-        value=(
-            "Stuur na elke game de link van de uitslagpagina in (`geoguessr.com/duels/.../summary`). "
-            "Eén speler per game is genoeg. De organisatie bevestigt daarna de winnaar.\n"
-            "*After every game, submit the link of the result page. One player per game is enough. "
-            "The organisers then confirm the winner.*"
-        ),
-        inline=False,
-    )
-    if highlighted:
-        permission = "Released by admin" if match.get("admin_released") else "Waiting for admin start permission"
-        embed.add_field(name="Featured broadcast match", value=permission, inline=False)
+    closed = str(match.get("status")) in CLOSED
+    if not closed and not on_stream(match):
+        if show_presets(match) and any(match.get("presets") or []):
+            embed.add_field(
+                name="Presets",
+                value=both(
+                    "De presets zetten alles goed: map, tijd, HP en rondes. Je hoeft zelf niets in te stellen."
+                    + ("" if private else " Je vindt ze in `/mymatch`."),
+                    "The presets set everything: map, time, HP and rounds. No need to change any settings.",
+                ),
+                inline=False,
+            )
+        embed.add_field(
+            name="Uitslag",
+            value=both(
+                "Na elke game: GeoGuessr → **My Activities** → open het duel → kopieer de link → **Uitslag insturen**. "
+                "De stand wordt automatisch verwerkt. Voorbeeld: `geoguessr.com/duels/.../summary`",
+                "After every game: GeoGuessr → My Activities → open the duel → copy the link → Uitslag insturen. "
+                "The score updates automatically.",
+            ),
+            inline=False,
+        )
     if match.get("party_url"):
         party = (
             f"[Open GeoGuessr party]({match['party_url']})"
@@ -148,7 +150,7 @@ def tournament_match_embed(
         embed.add_field(name="Broadcast", value=f"[Watch the stream]({match['stream_url']})", inline=False)
     if rules_url:
         embed.add_field(name="Reglement", value=f"[Lees het volledige toernooireglement]({rules_url})", inline=False)
-    embed.set_footer(text="The Google Sheet bracket is the official tournament record.")
+    embed.set_footer(text="Je krijgt een DM als er iets verandert · You get a DM when something changes" if private else "The Google Sheet bracket is the official tournament record.")
     return embed
 
 
@@ -168,6 +170,8 @@ def tournament_bracket_embed(payload: dict[str, Any]) -> discord.Embed:
     if checkin_opens or checkin_closes:
         window = " tot ".join(value for value in (checkin_opens, checkin_closes) if value)
         embed.add_field(name="Check-in", value=window, inline=False)
+    # Walkovers only fill the message; keep them when there is nothing else to show.
+    matches = [m for m in matches if "BYE" not in (m.get("player1"), m.get("player2"))] or matches
     current_round = None
     lines: list[str] = []
     fields: list[tuple[str, str]] = []
@@ -187,9 +191,21 @@ def tournament_bracket_embed(payload: dict[str, Any]) -> discord.Embed:
     if current_round is not None:
         fields.append((current_round, "\n".join(lines) or "—"))
     for name, value in fields:
-        embed.add_field(name=name, value=value[:1024], inline=False)
+        if len(embed) + len(name) > 4900 or len(embed.fields) >= 24:
+            break
+        embed.add_field(name=name, value=_fit(value), inline=False)
     embed.set_footer(text="📺 Highlighted match · Results update from the official Sheet")
     return embed
+
+
+def _fit(value: str, limit: int = 850) -> str:
+    """Whole matches (two lines each) up to the limit; Discord refuses a field above 1024 and an embed above 6000."""
+    lines = value.split("\n")
+    shown = lines
+    while len("\n".join(shown)) > limit and len(shown) > 2:
+        shown = shown[:-2]
+    rest = (len(lines) - len(shown)) // 2
+    return "\n".join(shown) + (f"\n… en nog {rest} · and {rest} more" if rest else "")
 
 
 def _discord_timestamp(value: object) -> str:

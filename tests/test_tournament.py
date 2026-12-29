@@ -63,15 +63,15 @@ class TournamentTests(unittest.TestCase):
     def test_match_embed_shows_broadcast_lock_and_readiness(self):
         embed = tournament_match_embed(MATCH, rules_url="https://example.com/rules")
         self.assertIn("Trekk", embed.description)
-        self.assertIn("Not ready", embed.fields[0].value)
-        host_field = next(field for field in embed.fields if field.name == "Party host")
-        self.assertIn("Trekk", host_field.value)
-        self.assertIn("Dan doet **Matedu** dat", host_field.value)
-        self.assertIn("No subscription? Then Matedu does", host_field.value)
-        result_field = next(field for field in embed.fields if field.name == "Uitslag")
+        self.assertIn("De organisatie maakt de party", embed.fields[0].value)
+        self.assertIn("Not ready", next(field for field in embed.fields if field.name == "Players").value)
+        self.assertFalse(any(field.name in ("Uitslag", "Presets") for field in embed.fields))
+        open_card = tournament_match_embed(dict(MATCH, highlighted=False, player2_ready=True, you=1))
+        self.assertIn("Dan doet **Matedu** dat", open_card.fields[0].value)
+        result_field = next(field for field in open_card.fields if field.name == "Uitslag")
         self.assertIn("/summary", result_field.value)
+        self.assertIn("My Activities", result_field.value)
         self.assertTrue(any(field.name == "Reglement" for field in embed.fields))
-        self.assertTrue(any("Waiting for admin start permission" in field.value for field in embed.fields))
 
     def test_public_match_embed_hides_party_link(self):
         live = dict(MATCH, party_url="https://www.geoguessr.com/party/abc123")
@@ -176,11 +176,11 @@ class DmCommandTests(unittest.IsolatedAsyncioTestCase):
 
         calls = []
         with patch.object(bot, "handle_prefix_command", AsyncMock(side_effect=lambda m: calls.append(m.content))):
-            for content in ("!unregister", "!uitschrijven", "!checkin", "!standings", "!reminders off", "hallo"):
+            for content in ("!unregister", "!uitschrijven", "!checkin", "!mymatch", "!standings", "!reminders off", "hallo"):
                 message = Mock(content=content, guild=None)
                 message.author.bot = False
                 await bot.LowlandsClient.on_message(Mock(guild_id=1), message)
-        self.assertEqual(calls, ["!unregister", "!uitschrijven", "!checkin"])
+        self.assertEqual(calls, ["!unregister", "!uitschrijven", "!checkin", "!mymatch"])
 
     def test_confirmation_dm_points_to_a_command_that_works_there(self):
         from league_bot.tournament import tournament_registration_dm_embed
